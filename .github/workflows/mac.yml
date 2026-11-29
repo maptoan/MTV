@@ -341,12 +341,11 @@ jobs:
           [[ "$APP_ID" != *.debug ]] || { echo "::error::ĐK-LM-13: CFBundleIdentifier chứa .debug"; exit 1; }
 
           # ĐK-LM-14: nguồn sạch & NextDNS
-          BIN_STRINGS=$(strings "$BIN")
-          echo "$BIN_STRINGS" | grep -qF "api.github.com/repos/maptoan/MTV/releases" || {
+          grep -aqF "api.github.com/repos/maptoan/MTV/releases" "$BIN" || {
             echo "::error::ĐK-LM-14: Binary thiếu URL maptoan/MTV."
             exit 1
           }
-          if echo "$BIN_STRINGS" | grep -qE "conbangtv/ChimToTV|t\.me/tivikit|9192365"; then
+          if grep -aqE "conbangtv/ChimToTV|t\.me/tivikit|9192365" "$BIN"; then
             echo "::error::ĐK-LM-14: Phát hiện chuỗi tác giả cũ trong binary Release."
             exit 1
           fi

@@ -318,12 +318,11 @@ jobs:
           fi
 
           # ĐK-LM-05: nguồn sạch trong binary
-          BIN_STRINGS=$(strings "$BIN")
-          echo "$BIN_STRINGS" | grep -qF "api.github.com/repos/maptoan/MTV/releases" || {
+          grep -aqF "api.github.com/repos/maptoan/MTV/releases" "$BIN" || {
             echo "::error::ĐK-LM-05: Binary thiếu URL maptoan/MTV."
             exit 1
           }
-          if echo "$BIN_STRINGS" | grep -qE "conbangtv/ChimToTV|t\.me/tivikit|9192365"; then
+          if grep -aqE "conbangtv/ChimToTV|t\.me/tivikit|9192365" "$BIN"; then
             echo "::error::ĐK-LM-05: Phát hiện chuỗi tác giả cũ trong binary Release."
             exit 1
           fi
@@ -332,7 +331,7 @@ jobs:
           DNS_STATUS="trống (cảnh báo)"
           if [ -n "$NEXTDNS_ID" ]; then
             ID=$(echo "$NEXTDNS_ID" | xargs)
-            if echo "$BIN_STRINGS" | grep -qF "$ID"; then
+            if grep -aqF "$ID" "$BIN"; then
               DNS_STATUS="khớp"
               echo "ĐK-LM-06 OK: NextDNS đã nhúng vào binary."
             else
