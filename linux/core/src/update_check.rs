@@ -246,6 +246,10 @@ pub fn cleanup() {
 /// Tải và kiểm bản mới (đúng cỡ, đúng mã SHA-256 GitHub báo, đúng gói + số hiệu trong tệp) → đường dẫn tệp đã tải.
 /// `progress` nhận 0..1 (gọi từ luồng nền).
 pub async fn download(rel: &Release, progress: impl Fn(f64) + Send + Sync) -> Result<PathBuf> {
+    let sha = rel
+        .sha256
+        .as_deref()
+        .ok_or_else(|| Error::app("Bản cập nhật thiếu mã kiểm tra SHA-256 — không tải."))?;
     let dir = download_dir();
     tokio::fs::create_dir_all(&dir).await?;
     cleanup();
@@ -282,11 +286,9 @@ pub async fn download(rel: &Release, progress: impl Fn(f64) + Send + Sync) -> Re
     if rel.size > 0 && data.len() as i64 != rel.size {
         return Err(Error::app("Tải bản cập nhật không đủ (thiếu dữ liệu) — thử lại sau."));
     }
-    if let Some(sha) = &rel.sha256 {
-        let hash: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
-        if &hash != sha {
-            return Err(Error::app("Bản cập nhật tải về bị hỏng (sai mã kiểm tra) — thử lại sau."));
-        }
+    let hash: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
+    if hash != sha {
+        return Err(Error::app("Bản cập nhật tải về bị hỏng (sai mã kiểm tra) — thử lại sau."));
     }
     drop(data);
     let f = file.clone();

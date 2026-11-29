@@ -410,6 +410,8 @@ fn bind(port: u16) -> std::io::Result<std::net::TcpListener> {
     Ok(s.into())
 }
 
+const MAX_CONNS: usize = 32;
+
 fn start_listener() {
     let p = port();
     let failed = {
@@ -425,12 +427,22 @@ fn start_listener() {
         match res {
             Ok(l) => {
                 crate::log::d("sync", &format!("mở cổng {p}"));
+                let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONNS));
                 s.listener = Some(rt.spawn(async move {
                     loop {
                         match l.accept().await {
-                            Ok((c, _)) => {
-                                tokio::spawn(serve(c));
-                            }
+                            Ok((c, _)) => match sem.clone().try_acquire_owned() {
+                                Ok(permit) => {
+                                    tokio::spawn(async move {
+                                        let _permit = permit;
+                                        serve(c).await;
+                                    });
+                                }
+                                Err(_) => {
+                                    crate::log::d("sync", "quá nhiều kết nối đồng thời — từ chối");
+                                    drop(c);
+                                }
+                            },
                             Err(e) => {
                                 // hết chỗ mở tệp…: nghỉ chút rồi nghe tiếp
                                 crate::log::d("sync", &format!("nhận kết nối lỗi: {e}"));
