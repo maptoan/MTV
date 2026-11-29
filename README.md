@@ -21,9 +21,9 @@ M3U bạn tự thêm, xem [Truyền hình · Radio](#truyền-hình--radio-từ-
 (link cố định) · [release `win-v1.22`](https://github.com/maptoan/MTV/releases/tag/win-v1.22)
 — xem mục [Bản Windows](#bản-windows). Đồng bộ được với TV và iPad / iPhone.
 
-**Bản Mac** (macOS 12+, máy Intel và chip Apple): **chưa có** — chưa dựng bản Mac nào của fork (xem mục [Bản Mac](#bản-mac)).
+**Bản Mac** (macOS 12+, máy Intel và chip Apple): [tải bản mới nhất](https://github.com/maptoan/MTV/releases/download/mtv_macos/MTV-Mac.zip) (link cố định) · [release `mac-v1.28`](https://github.com/maptoan/MTV/releases/tag/mac-v1.28) — xem mục [Bản Mac](#bản-mac).
 
-**Bản Linux** (Ubuntu 22.04+ / Linux Mint 21+ / Debian 12+, máy 64-bit, tệp `.deb`): **chưa có** — chưa dựng bản Linux nào của fork (xem mục [Bản Linux](#bản-linux)). Đồng bộ được với TV, iPad / iPhone, Windows và Mac.
+**Bản Linux** (Ubuntu 22.04+ / Linux Mint 21+ / Debian 12+, máy 64-bit, tệp `.deb`): [tải bản mới nhất](https://github.com/maptoan/MTV/releases/download/mtv_linux/MTV-Linux.deb) (link cố định) · [release `linux-v1.8`](https://github.com/maptoan/MTV/releases/tag/linux-v1.8) — xem mục [Bản Linux](#bản-linux). Đồng bộ được với TV, iPad / iPhone, Windows và Mac.
 
 **Mã nguồn mở:** giấy phép GPL-3.0 — xem [Giấy phép](#giấy-phép).
 
@@ -436,9 +436,9 @@ mục «Bàn phím rời» của [Bản iPad](#bản-ipad)).
 - **Khác bản iPad:** không có widget, không cần TrollStore; mật khẩu proxy cất trong tệp riêng của tài khoản macOS
   (`~/Library/Application Support/vn.mtv.tv/secret.json`, quyền 0600) thay cho Keychain — app ký ad-hoc không dùng
   được Keychain kiểu iOS, còn Keychain kiểu cũ hỏi lại mật khẩu máy sau mỗi lần app tự cập nhật. Cửa sổ nhỏ nhất 900 × 600.
-- **Dựng:** CI (`.github/workflows/ios.yml`, job «Bản Mac») dựng Intel + Apple Silicon, `ios/scripts/package-mac.sh` ký ad-hoc và
-  nén `.zip` (artifact `mac`); trên Mac trong nhà: `.\ios\scripts\mac-build.ps1 -Mac [-Release] [-Run]`. Phát hành:
-  `.\release.ps1 mac -Notes <ghi chú> -File MTV-Mac-<bản>.zip` (tag `mac-v…`, không bao giờ là Latest).
+- **Dựng:** CI (`.github/workflows/mac.yml`) dựng Intel + Apple Silicon, `ios/scripts/package-mac.sh` ký ad-hoc và
+  nén `.zip` (artifact `MTV-Mac-<bản>-zip`); trên Mac trong nhà: `.\ios\scripts\mac-build.ps1 -Mac [-Release] [-Run]`. Phát hành:
+  tự động khi đẩy tag `mac-v…` (không bao giờ là Latest); dựng tay bằng `.\release.ps1 mac -Notes <ghi chú> -File MTV-Mac-<bản>.zip` vẫn được (dự phòng khi CI lỗi).
 - Biểu tượng: `node design/render.mjs mac c` (các cỡ macOS 16–1024, bo góc theo lưới icon của macOS, cùng bộ AppIcon).
 
 ## Bản Windows
@@ -542,10 +542,12 @@ WebKitGTK 4.1), dùng được cả chuột lẫn bàn phím / remote — giao d
   còn 72% CPU, không rơi khung). Ép bằng biến môi trường `CONBANG_HWACCEL=never|always|ondemand`.
 - **Chưa có:** xem riêng, chấm điểm server.
 
-Dựng: `.\linux\build.ps1 [-CoreOnly] [-Test] [-Run]` gửi mã nguồn sang máy Ubuntu thử (bộ lệnh `E:\DEV_CODE\_May_Test_App\ubuntu.ps1`),
+Dựng: CI (`.github/workflows/linux.yml`) dựng trên `ubuntu-22.04`, chạy `cargo test -p conbang-core`, đóng gói `.deb`
+(artifact `MTV-Linux-<bản>-deb`); phát hành tự động khi đẩy tag `linux-v…` (không bao giờ là Latest). Dựng tay:
+`.\linux\build.ps1 [-CoreOnly] [-Test] [-Run]` gửi mã nguồn sang máy Ubuntu thử (bộ lệnh `E:\DEV_CODE\_May_Test_App\ubuntu.ps1`),
 dựng và chạy test / mở app trên màn hình máy đó (bản thử có cổng gỡ lỗi 127.0.0.1:8790 khi chạy với `CONBANG_DEBUG=1`; thử đường
 tự chuyển của trình phát native: `/native?fail=1` giả mpv lỗi, `/native?hang=1|0` giả cổng phát treo).
-Bản phát hành: `bash linux/packaging/release-build.sh <thư mục ra>` trên máy Ubuntu — dựng trong container Ubuntu 22.04 (podman,
+Bản phát hành dựng tay: `bash linux/packaging/release-build.sh <thư mục ra>` trên máy Ubuntu — dựng trong container Ubuntu 22.04 (podman,
 glibc 2.35) rồi đóng gói `.deb` (`linux/packaging/make-deb.sh`). Mã NextDNS lấy từ `keys/nextdns.txt` lúc dựng (`linux/core/build.rs`).
 
 ## Phím điều khiển
