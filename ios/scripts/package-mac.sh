@@ -1,6 +1,6 @@
 #!/bin/bash
 # Đóng gói bản Mac (Mac Catalyst): ký ad-hoc (máy Mac chip Apple bắt buộc có chữ ký; không cần tài khoản Apple) rồi nén .zip.
-#   ios/build/Build/Products/<Beta|Release>-maccatalyst/ConBangTV.app → ios/dist/ConBangTV-Mac-<bản>[-thu-<build>].zip
+#   ios/build/Build/Products/<Beta|Release>-maccatalyst/ConBangTV.app → ios/dist/MTV-Mac-<bản>[-thu-<build>].zip
 # Bản Mac tự cập nhật bằng tệp .zip của release mac-v… (MacUpdate.swift) — tên tệp phải kết thúc bằng .zip.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -16,7 +16,7 @@ for cfg in Beta Release; do
   # Không cần quyền nào (app không chạy trong sandbox, không App Group, không widget)
   codesign --force --deep --sign - --timestamp=none "$app"
   codesign --verify --deep --strict "$app"
-  name="ConBangTV-Mac-${version}"
+  name="MTV-Mac-${version}"
   [ "$cfg" = Beta ] && name="${name}-thu-${build}"
   rm -f "dist/${name}.zip"
   # ditto giữ nguyên chữ ký, quyền chạy và liên kết bên trong gói .app (zip thường làm hỏng)

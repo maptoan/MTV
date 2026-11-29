@@ -1,0 +1,729 @@
+# Workflow dựng và phát hành bản macOS (Mac Catalyst, Universal x86_64 + arm64, .zip) cho MTV.
+#
+# Lưu ý vận hành & quy tắc đồng bộ phiên bản OTA (ios/ConBangTV/Sources/Core/UpdateCheck.swift & MacUpdate.swift):
+# - App đọc CFBundleShortVersionString (1.28) và lọc tag `mac-v<ver>`, giải nén `.zip` bằng ditto,
+#   kiểm tra CFBundleIdentifier == vn.mtv.tv, CFBundleShortVersionString == <ver>, và codesign --verify.
+# - Bản macOS KHÔNG BAO GIỜ đặt cờ `Latest` (`--latest=false` ở cả `mac-v*` và `mtv_macos`)
+#   để `/releases/latest` luôn trỏ vào bản Android TV mới nhất.
+
+name: macOS
+
+on:
+  push:
+    tags:
+      - 'mac-v[0-9]*'
+  workflow_dispatch:
+    inputs:
+      build_release:
+        description: 'Dựng bản chính (Release, vn.mtv.tv) — bắt buộc nếu muốn phát hành'
+        required: false
+        type: boolean
+        default: true
+      build_beta:
+        description: 'Dựng thêm bản thử (Beta, vn.mtv.tv.debug) — không bao giờ phát hành'
+        required: false
+        type: boolean
+        default: false
+      publish_release:
+        description: 'Tạo release mac-v<ver> và cập nhật link cố định mtv_macos'
+        required: false
+        type: boolean
+        default: false
+      version:
+        description: 'Ghi đè MARKETING_VERSION trong ios/project.yml để THỬ OTA (VD: 1.28.9) — cấm dùng cùng publish_release'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  HOMEBREW_NO_INSTALL_CLEANUP: '1'
+
+jobs:
+  test:
+    name: Test lõi (macOS)
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Công cụ
+        run: |
+          set -euo pipefail
+          if brew info xcodegen@2.45 >/dev/null 2>&1; then
+            XCODEGEN_PKG="xcodegen@2.45"
+          else
+            XCODEGEN_PKG="xcodegen"
+          fi
+          brew install "$XCODEGEN_PKG" xcbeautify
+          echo "### Công cụ job test" >> "$GITHUB_STEP_SUMMARY"
+          echo "- xcodegen ($XCODEGEN_PKG): \`$(xcodegen --version)\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- xcbeautify: \`$(xcbeautify --version)\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Xcode: \`$(xcodebuild -version | tr '\n' ' ' | sed 's/ *$//')\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Dựng project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Test
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild test -project ConBangTV.xcodeproj -scheme CoreTests -destination 'platform=macOS' \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO | tee test.log | xcbeautify --renderer github-actions
+          PASS_COUNT=$(grep -c "Test Case '.*' passed" test.log || true)
+          echo "- CoreTests passed: \`$PASS_COUNT\`" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build & Verify ZIP (macOS)
+    needs: test
+    if: ${{ github.event_name == 'push' || inputs.build_release || inputs.build_beta || inputs.publish_release }}
+    runs-on: macos-15
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      zip_name: ${{ steps.verify.outputs.zip_name }}
+      zip_sha256: ${{ steps.verify.outputs.zip_sha256 }}
+      zip_size: ${{ steps.verify.outputs.zip_size }}
+      ver: ${{ steps.meta.outputs.ver }}
+      build: ${{ steps.meta.outputs.build }}
+      commit_short: ${{ steps.meta.outputs.commit_short }}
+      has_release: ${{ steps.meta.outputs.has_release }}
+      has_beta: ${{ steps.meta.outputs.has_beta }}
+
+    steps:
+      - name: Bước 1 — Checkout mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Bước 2 — Cài đặt xcodegen & xcbeautify
+        id: tools
+        run: |
+          set -euo pipefail
+          if brew info xcodegen@2.45 >/dev/null 2>&1; then
+            XCODEGEN_PKG="xcodegen@2.45"
+          else
+            XCODEGEN_PKG="xcodegen"
+          fi
+          brew install "$XCODEGEN_PKG" xcbeautify
+          XCODEGEN_VER=$(xcodegen --version)
+          XCBEAUTIFY_VER=$(xcbeautify --version)
+          XCODE_VER=$(xcodebuild -version | tr '\n' ' ' | sed 's/ *$//')
+          {
+            echo "xcodegen_ver=$XCODEGEN_VER ($XCODEGEN_PKG)"
+            echo "xcbeautify_ver=$XCBEAUTIFY_VER"
+            echo "xcode_ver=$XCODE_VER"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Bước 3 — Xác định phiên bản và chế độ dựng (meta)
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          IN_BUILD_RELEASE: ${{ inputs.build_release }}
+          IN_BUILD_BETA: ${{ inputs.build_beta }}
+          IN_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          IN_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          IS_TAG="false"
+          HAS_RELEASE="false"
+          HAS_BETA="false"
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            IS_TAG="true"
+            HAS_RELEASE="true"
+            HAS_BETA="false"
+          else
+            if [ "$IN_PUBLISH_RELEASE" = "true" ] && [ "$IN_BUILD_RELEASE" != "true" ]; then
+              echo "::error::publish_release=true bắt buộc build_release=true (không thể phát hành khi không dựng bản chính)."
+              exit 1
+            fi
+            if [ "$IN_PUBLISH_RELEASE" = "true" ] && [ -n "$IN_VERSION" ]; then
+              echo "::error::Cấm dùng version ghi đè ($IN_VERSION) cùng publish_release=true."
+              exit 1
+            fi
+            [ "$IN_BUILD_RELEASE" = "true" ] && HAS_RELEASE="true"
+            [ "$IN_BUILD_BETA" = "true" ] && HAS_BETA="true"
+          fi
+
+          PROJ_VER=$(python3 -c 'import re, pathlib; s = pathlib.Path("ios/project.yml").read_text(encoding="utf-8"); m = re.search(r"MARKETING_VERSION:\s*\"?([0-9.]+)\"?", s); assert m; print(m.group(1))')
+          BUILD_NUM=$(python3 -c 'import re, pathlib; s = pathlib.Path("ios/project.yml").read_text(encoding="utf-8"); m = re.search(r"CURRENT_PROJECT_VERSION:\s*\"?([0-9]+)\"?", s); assert m; print(m.group(1))')
+
+          if [ "$IS_TAG" = "true" ]; then
+            TAG_VER="${REF_NAME#mac-v}"
+            if ! [[ "$TAG_VER" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+              echo "::error::Tag $REF_NAME không khớp định dạng mac-v<x.y[.z]>."
+              exit 1
+            fi
+            if [ "$TAG_VER" != "$PROJ_VER" ]; then
+              echo "::error::Tag $REF_NAME ($TAG_VER) lệch với MARKETING_VERSION trong ios/project.yml ($PROJ_VER)."
+              exit 1
+            fi
+          fi
+
+          VER="$PROJ_VER"
+          # ĐK-LP1-03: nếu có inputs.version (chỉ khi publish_release=false), ghi đè MARKETING_VERSION trong ios/project.yml:22 trước xcodegen
+          if [ -n "$IN_VERSION" ]; then
+            RAW_VER=$(echo "$IN_VERSION" | xargs)
+            if ! [[ "$RAW_VER" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+              echo "::error::inputs.version '$RAW_VER' không hợp lệ (dạng X.Y hoặc X.Y.Z)."
+              exit 1
+            fi
+            VER="$RAW_VER"
+            python3 - "$VER" <<'PY'
+          import pathlib, re, sys
+          p = pathlib.Path("ios/project.yml")
+          s = p.read_text(encoding="utf-8")
+          new_s, n = re.subn(r'(?m)^(\s*MARKETING_VERSION:\s*)"?[^"\n]+"?', rf'\1"{sys.argv[1]}"', s, count=1)
+          assert n == 1, "Không tìm thấy MARKETING_VERSION trong ios/project.yml"
+          p.write_text(new_s, encoding="utf-8")
+          PY
+            echo "Đã ghi đè MARKETING_VERSION: \"$VER\" trong ios/project.yml (chỉ thử OTA)."
+          fi
+
+          COMMIT_SHORT=$(git rev-parse --short HEAD)
+          {
+            echo "ver=$VER"
+            echo "build=$BUILD_NUM"
+            echo "commit_short=$COMMIT_SHORT"
+            echo "has_release=$HAS_RELEASE"
+            echo "has_beta=$HAS_BETA"
+          } >> "$GITHUB_OUTPUT"
+          echo "meta: ver=$VER build=$BUILD_NUM commit=$COMMIT_SHORT release=$HAS_RELEASE beta=$HAS_BETA tag=$IS_TAG"
+
+      - name: Bước 4 — Kiểm NEXTDNS_ID & Verification Gate mã nguồn
+        env:
+          NEXTDNS_ID: ${{ secrets.NEXTDNS_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "$NEXTDNS_ID" ]; then
+            ID=$(echo "$NEXTDNS_ID" | xargs)
+            if ! [[ "$ID" =~ ^[a-z0-9]+$ ]]; then
+              echo "::error::Secret NEXTDNS_ID không hợp lệ (chỉ cho phép ^[a-z0-9]+$)."
+              exit 1
+            fi
+            echo "NEXTDNS_ID: hợp lệ (đã cấu hình)."
+          else
+            echo "::warning::Secret NEXTDNS_ID trống — app sẽ lùi về Cloudflare / Google DNS."
+          fi
+
+          grep -qF "https://api.github.com/repos/maptoan/MTV/releases?per_page=100" ios/ConBangTV/Sources/Core/UpdateCheck.swift || {
+            echo "::error::UpdateCheck.swift chưa trỏ về maptoan/MTV."
+            exit 1
+          }
+          grep -qF 'name="MTV-Mac-${version}"' ios/scripts/package-mac.sh || {
+            echo "::error::ios/scripts/package-mac.sh chưa dùng tên MTV-Mac-\${version}."
+            exit 1
+          }
+          if grep -rnE "conbangtv/ChimToTV|Circling5714|t\.me/tivikit|9192365" ios/ConBangTV ios/Shared; then
+            echo "::error::Phát hiện chuỗi định danh cũ của tác giả trong ios/ConBangTV hoặc ios/Shared."
+            exit 1
+          fi
+          echo "Verification Gate nguồn macOS đạt."
+
+      - name: Bước 5 — Sinh project Xcode (xcodegen generate)
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Bước 6a — Dựng bản thử (Beta) & đóng gói .zip (ĐK-L2-01)
+        if: ${{ steps.meta.outputs.has_beta == 'true' }}
+        working-directory: ios
+        env:
+          NEXTDNS_ID: ${{ secrets.NEXTDNS_ID }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -o pipefail
+          xcodebuild build -project ConBangTV.xcodeproj -scheme ConBangTV -configuration Beta \
+            -destination 'generic/platform=macOS,variant=Mac Catalyst' -derivedDataPath build-beta \
+            ARCHS="x86_64 arm64" ONLY_ACTIVE_ARCH=NO CURRENT_PROJECT_VERSION="$RUN_NUMBER" \
+            NEXTDNS_ID="$NEXTDNS_ID" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= | xcbeautify --renderer github-actions
+          ln -sfn build-beta build
+          bash scripts/package-mac.sh
+
+      - name: Bước 6b — Dựng bản chính (Release) & đóng gói .zip (ĐK-L2-01)
+        if: ${{ steps.meta.outputs.has_release == 'true' }}
+        working-directory: ios
+        env:
+          NEXTDNS_ID: ${{ secrets.NEXTDNS_ID }}
+        run: |
+          set -o pipefail
+          xcodebuild build -project ConBangTV.xcodeproj -scheme ConBangTV -configuration Release \
+            -destination 'generic/platform=macOS,variant=Mac Catalyst' -derivedDataPath build-release \
+            ARCHS="x86_64 arm64" ONLY_ACTIVE_ARCH=NO NEXTDNS_ID="$NEXTDNS_ID" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= | xcbeautify --renderer github-actions
+          ln -sfn build-release build
+          bash scripts/package-mac.sh
+
+      - name: Bước 7 — Chốt chặn kiểm chứng sau build (ĐK-LM-09..16)
+        id: verify
+        if: ${{ github.event_name == 'push' || inputs.build_release }}
+        env:
+          VER: ${{ steps.meta.outputs.ver }}
+          BUILD_NUM: ${{ steps.meta.outputs.build }}
+          COMMIT_SHORT: ${{ steps.meta.outputs.commit_short }}
+          NEXTDNS_ID: ${{ secrets.NEXTDNS_ID }}
+          XCODEGEN_VER: ${{ steps.tools.outputs.xcodegen_ver }}
+          XCBEAUTIFY_VER: ${{ steps.tools.outputs.xcbeautify_ver }}
+          XCODE_VER: ${{ steps.tools.outputs.xcode_ver }}
+        run: |
+          set -euo pipefail
+          # ĐK-LM-09: đúng 1 tệp Release .zip (không có -thu-) trong ios/dist/
+          REL_FILES=()
+          while IFS= read -r f; do
+            [ -n "$f" ] && REL_FILES+=("$f")
+          done < <(find ios/dist -maxdepth 1 -type f -name '*.zip' ! -name '*-thu-*' | sort)
+          if [ "${#REL_FILES[@]}" -ne 1 ]; then
+            echo "::error::ĐK-LM-09: Cần đúng 1 tệp Release .zip (không chứa -thu-) trong ios/dist/, tìm thấy ${#REL_FILES[@]}."
+            exit 1
+          fi
+
+          ZIP_NAME="MTV-Mac-${VER}.zip"
+          ZIP_PATH="ios/dist/${ZIP_NAME}"
+          if [ "${REL_FILES[0]}" != "$ZIP_PATH" ]; then
+            echo "::error::ĐK-LM-09: Tên tệp '${REL_FILES[0]}' không khớp '$ZIP_PATH'."
+            exit 1
+          fi
+
+          # ĐK-LM-16: kích thước (4 MiB < size < 50 MiB) & SHA-256
+          ZIP_SIZE=$(stat -f%z "$ZIP_PATH")
+          if [ "$ZIP_SIZE" -le 4194304 ] || [ "$ZIP_SIZE" -ge 52428800 ]; then
+            echo "::error::ĐK-LM-16: Kích thước $ZIP_NAME ($ZIP_SIZE byte) ngoài khoảng 4–50 MiB."
+            exit 1
+          fi
+          ZIP_SHA256=$(shasum -a 256 "$ZIP_PATH" | cut -d' ' -f1)
+
+          # Giải nén bằng ditto -x -k để giữ nguyên chữ ký và symlink
+          CHK=$(mktemp -d)
+          trap 'rm -rf "$CHK"' EXIT
+          ditto -x -k "$ZIP_PATH" "$CHK"
+          APP="$CHK/ConBangTV.app"
+          BIN="$APP/Contents/MacOS/ConBangTV"
+          PLIST="$APP/Contents/Info.plist"
+          [ -f "$BIN" ] || { echo "::error::ĐK-LM-09: Thiếu ConBangTV.app/Contents/MacOS/ConBangTV trong .zip."; exit 1; }
+          [ -f "$PLIST" ] || { echo "::error::ĐK-LM-09: Thiếu ConBangTV.app/Contents/Info.plist trong .zip."; exit 1; }
+
+          # ĐK-LM-10: định danh & số bản
+          APP_ID=$(/usr/libexec/PlistBuddy -c "Print CFBundleIdentifier" "$PLIST")
+          APP_SHORT=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "$PLIST")
+          APP_BUILD=$(/usr/libexec/PlistBuddy -c "Print CFBundleVersion" "$PLIST")
+          APP_DISP=$(/usr/libexec/PlistBuddy -c "Print CFBundleDisplayName" "$PLIST")
+          APP_NAME=$(/usr/libexec/PlistBuddy -c "Print CFBundleName" "$PLIST")
+          [ "$APP_ID" = "vn.mtv.tv" ] || { echo "::error::ĐK-LM-10: CFBundleIdentifier=$APP_ID != vn.mtv.tv"; exit 1; }
+          [ "$APP_SHORT" = "$VER" ] || { echo "::error::ĐK-LM-10: CFBundleShortVersionString=$APP_SHORT != $VER"; exit 1; }
+          [ "$APP_BUILD" = "$BUILD_NUM" ] || { echo "::error::ĐK-LM-10: CFBundleVersion=$APP_BUILD != $BUILD_NUM"; exit 1; }
+          [ "$APP_DISP" = "MTV" ] || { echo "::error::ĐK-LM-10: CFBundleDisplayName=$APP_DISP != MTV"; exit 1; }
+          [ "$APP_NAME" = "MTV" ] || { echo "::error::ĐK-LM-10: CFBundleName=$APP_NAME != MTV"; exit 1; }
+
+          # ĐK-LM-11: Universal x86_64 + arm64 & LSMinimumSystemVersion == 12.0
+          ARCHS=$(lipo -archs "$BIN")
+          echo "$ARCHS" | grep -qw "x86_64" || { echo "::error::ĐK-LM-11: Thiếu kiến trúc x86_64 ($ARCHS)."; exit 1; }
+          echo "$ARCHS" | grep -qw "arm64" || { echo "::error::ĐK-LM-11: Thiếu kiến trúc arm64 ($ARCHS)."; exit 1; }
+          MIN_OS=$(/usr/libexec/PlistBuddy -c "Print LSMinimumSystemVersion" "$PLIST")
+          [ "$MIN_OS" = "12.0" ] || { echo "::error::ĐK-LM-11: LSMinimumSystemVersion=$MIN_OS != 12.0"; exit 1; }
+
+          # ĐK-LM-12: chữ ký ad-hoc toàn vẹn
+          codesign --verify --deep --strict "$APP" || {
+            echo "::error::ĐK-LM-12: codesign --verify --deep --strict thất bại trên ConBangTV.app."
+            exit 1
+          }
+
+          # ĐK-LM-13 + ĐK-LP1-01: không lọt cổng gỡ lỗi (dùng grep -aFc, KHÔNG dùng strings cho chuỗi có dấu)
+          DBG_CNT=$(grep -aFc "Cổng gỡ lỗi MTV" "$BIN" || true)
+          if [ "$DBG_CNT" -ne 0 ]; then
+            echo "::error::ĐK-LM-13: Phát hiện chuỗi cổng gỡ lỗi trong binary Release ($DBG_CNT)."
+            exit 1
+          fi
+          [[ "$APP_ID" != *.debug ]] || { echo "::error::ĐK-LM-13: CFBundleIdentifier chứa .debug"; exit 1; }
+
+          # ĐK-LM-14: nguồn sạch & NextDNS
+          BIN_STRINGS=$(strings "$BIN")
+          echo "$BIN_STRINGS" | grep -qF "api.github.com/repos/maptoan/MTV/releases" || {
+            echo "::error::ĐK-LM-14: Binary thiếu URL maptoan/MTV."
+            exit 1
+          }
+          if echo "$BIN_STRINGS" | grep -qE "conbangtv/ChimToTV|t\.me/tivikit|9192365"; then
+            echo "::error::ĐK-LM-14: Phát hiện chuỗi tác giả cũ trong binary Release."
+            exit 1
+          fi
+
+          DNS_STATUS="trống (cảnh báo)"
+          PLIST_DNS=$(/usr/libexec/PlistBuddy -c "Print CBNextDnsId" "$PLIST" 2>/dev/null || true)
+          if [ -n "$NEXTDNS_ID" ]; then
+            ID=$(echo "$NEXTDNS_ID" | xargs)
+            if [ "$PLIST_DNS" = "$ID" ]; then
+              DNS_STATUS="khớp"
+              echo "ĐK-LM-14 OK: CBNextDnsId khớp với secret."
+            else
+              echo "::error::ĐK-LM-14: CBNextDnsId trong Info.plist không khớp secret NEXTDNS_ID."
+              exit 1
+            fi
+          else
+            echo "::warning::ĐK-LM-14: Secret NEXTDNS_ID trống (CBNextDnsId='$PLIST_DNS')."
+          fi
+
+          {
+            echo "zip_name=$ZIP_NAME"
+            echo "zip_sha256=$ZIP_SHA256"
+            echo "zip_size=$ZIP_SIZE"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Kiểm chứng bản dựng macOS"
+            echo ""
+            echo "| Hạng mục | Giá trị |"
+            echo "| :--- | :--- |"
+            echo "| Tên tệp Release | \`$ZIP_NAME\` |"
+            echo "| Phiên bản / Build | \`$VER\` / \`$BUILD_NUM\` |"
+            echo "| Bundle ID | \`$APP_ID\` |"
+            echo "| Kiến trúc | \`$ARCHS\` (minOS \`$MIN_OS\`) |"
+            echo "| Commit | \`$COMMIT_SHORT\` |"
+            echo "| Kích thước (byte) | \`$ZIP_SIZE\` |"
+            echo "| SHA-256 | \`$ZIP_SHA256\` |"
+            echo "| NextDNS | $DNS_STATUS |"
+            echo "| Xcode | \`$XCODE_VER\` |"
+            echo "| xcodegen | \`$XCODEGEN_VER\` |"
+            echo "| xcbeautify | \`$XCBEAUTIFY_VER\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bước 8a — Upload artifact Release
+        if: ${{ github.event_name == 'push' || inputs.build_release }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: MTV-Mac-${{ steps.meta.outputs.ver }}-zip
+          path: ios/dist/MTV-Mac-${{ steps.meta.outputs.ver }}.zip
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Bước 8b — Upload artifact Beta
+        if: ${{ steps.meta.outputs.has_beta == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: MTV-Mac-${{ steps.meta.outputs.ver }}-thu-${{ github.run_number }}-zip
+          path: ios/dist/MTV-Mac-${{ steps.meta.outputs.ver }}-thu-*.zip
+          retention-days: 14
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/mac-v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Bước 1a — Checkout mã nguồn (đọc CHANGELOG.md)
+        uses: actions/checkout@v4
+
+      - name: Bước 1b — Tải Artifact Release từ job build
+        uses: actions/download-artifact@v4
+        with:
+          name: MTV-Mac-${{ needs.build.outputs.ver }}-zip
+          path: dist
+
+      - name: Bước 1c — Kiểm tra SHA-256 Artifact
+        env:
+          ZIP_NAME: ${{ needs.build.outputs.zip_name }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.zip_sha256 }}
+          EXPECTED_SIZE: ${{ needs.build.outputs.zip_size }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $zipPath = Join-Path "dist" $env:ZIP_NAME
+          if (-not (Test-Path $zipPath)) {
+            Write-Host "::error::Không tìm thấy $zipPath sau khi tải artifact"
+            exit 1
+          }
+          $actualSha = (Get-FileHash $zipPath -Algorithm SHA256).Hash.ToLower()
+          $actualSize = (Get-Item $zipPath).Length
+          if ($actualSha -ne $env:EXPECTED_SHA256 -or "$actualSize" -ne $env:EXPECTED_SIZE) {
+            Write-Host "::error::Artifact $zipPath không khớp SHA-256 hoặc kích thước từ job build"
+            exit 1
+          }
+          Write-Host "Artifact hợp lệ: $zipPath ($actualSize byte, $actualSha)"
+
+      - name: Bước 1d — Kiểm tra commit thuộc main (ĐK-LM-17) và tag thừa kế (ĐK-LM-18)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          VER: ${{ needs.build.outputs.ver }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $repo = $env:REPO
+          $targetSha = $env:TARGET_SHA
+          $tag = "mac-v$($env:VER)"
+
+          $cmpStatus = ("" + (& gh api "repos/$repo/compare/main...$targetSha" --jq ".status")).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "Không thể kiểm tra compare/main...$targetSha" }
+          if ($cmpStatus -notin @("identical", "behind")) {
+            throw "ĐK-LM-17: Commit $targetSha không nằm trong lịch sử nhánh main (status=$cmpStatus) — từ chối phát hành."
+          }
+          Write-Host "ĐK-LM-17 OK: commit $targetSha thuộc main (status=$cmpStatus)."
+
+          $refJson = & gh api "repos/$repo/git/ref/tags/$tag" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $refJson) {
+            $refObj = ($refJson -join "`n") | ConvertFrom-Json
+            $tagCommit = $refObj.object.sha
+            if ($refObj.object.type -eq "tag") {
+              $tagCommit = ("" + (& gh api "repos/$repo/git/tags/$($refObj.object.sha)" --jq ".object.sha")).Trim()
+              if ($LASTEXITCODE -ne 0) { throw "Không thể giải tham chiếu annotated tag $tag" }
+            }
+            if ($tagCommit -ne $targetSha) {
+              throw "ĐK-LM-18: Tag $tag đang trỏ commit khác ($tagCommit != $targetSha, có thể là tag thừa kế của tác giả) — hãy xóa tag trước."
+            }
+            Write-Host "ĐK-LM-18 OK: tag $tag trỏ đúng $targetSha."
+          } else {
+            Write-Host "ĐK-LM-18 OK: tag $tag chưa tồn tại trên remote."
+          }
+
+      - name: Bước 2 — Dựng release_notes.md (ĐK-LM-19, ĐK-LP1-04)
+        env:
+          VER: ${{ needs.build.outputs.ver }}
+          BUILD_NUM: ${{ needs.build.outputs.build }}
+          COMMIT_SHORT: ${{ needs.build.outputs.commit_short }}
+          ZIP_NAME: ${{ needs.build.outputs.zip_name }}
+          ZIP_SIZE: ${{ needs.build.outputs.zip_size }}
+          ZIP_SHA256: ${{ needs.build.outputs.zip_sha256 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:VER
+          $filteredLines = New-Object System.Collections.Generic.List[string]
+
+          if (Test-Path "CHANGELOG.md") {
+            $lines = Get-Content "CHANGELOG.md" -Encoding UTF8
+            $inSection = $false
+            $sectionLines = New-Object System.Collections.Generic.List[string]
+            foreach ($line in $lines) {
+              # Dừng đọc ngay khi gặp dải phân cách --- của CHANGELOG.md (tránh khớp mục cũ của tác giả)
+              if ($line -match '^---$') { break }
+              if ($line -match "^##\s+Mac\s+$([regex]::Escape($ver))(\s|$|—|-)") {
+                $inSection = $true
+                continue
+              }
+              if ($inSection) {
+                if ($line -match '^##\s+') { break }
+                $sectionLines.Add($line)
+              }
+            }
+
+            $skipContinuation = $false
+            foreach ($line in $sectionLines) {
+              if ($line -match '^\s*$' -and $filteredLines.Count -eq 0) { continue }
+              if ($line -match '^(Anh:|Côn Bằng TV)') { continue }
+              if ($line -match '^- (bản |Thử:|Đăng lúc |Trang giới thiệu:)') {
+                $skipContinuation = $true
+                continue
+              }
+              if ($skipContinuation) {
+                if ($line -match '^\s+\S') { continue }
+                if ($line -match '^\s*$') { $skipContinuation = $false; continue }
+                $skipContinuation = $false
+              }
+              $filteredLines.Add($line)
+            }
+          }
+
+          $whatNew = ($filteredLines -join "`n").Trim()
+          if ([string]::IsNullOrWhiteSpace($whatNew)) {
+            $whatNew = "- Bản dựng tự động MTV cho Mac $ver (commit $($env:COMMIT_SHORT))."
+          }
+
+          $notes = @(
+            "## Có gì mới"
+            ""
+            $whatNew
+            ""
+            "## Thông tin kiểm chứng (SHA-256)"
+            ""
+            "| Thông số | Giá trị |"
+            "| :--- | :--- |"
+            "| Tên tệp | ``$($env:ZIP_NAME)`` |"
+            "| Phiên bản | ``$ver`` (build ``$($env:BUILD_NUM)``) |"
+            "| Commit | ``$($env:COMMIT_SHORT)`` |"
+            "| Kích thước (byte) | ``$($env:ZIP_SIZE)`` |"
+            "| SHA-256 | ``$($env:ZIP_SHA256)`` |"
+          ) -join "`n"
+
+          if ($notes -notmatch '(?m)^\s*##\s*Có gì mới') {
+            Write-Host "::error::ĐK-LM-19: release_notes.md thiếu tiêu đề '## Có gì mới'"
+            exit 1
+          }
+
+          [IO.File]::WriteAllText((Join-Path (Get-Location) "release_notes.md"), $notes + "`n", (New-Object System.Text.UTF8Encoding $false))
+          [IO.File]::WriteAllText((Join-Path (Get-Location) "what_new.txt"), $whatNew, (New-Object System.Text.UTF8Encoding $false))
+          Write-Host "Đã tạo release_notes.md:"
+          Write-Host $notes
+
+      - name: Bước 3 & 4 & 5 — Tạo release mac-v*, cập nhật mtv_macos & hậu kiểm (ĐK-LM-20..22)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          VER: ${{ needs.build.outputs.ver }}
+          ZIP_NAME: ${{ needs.build.outputs.zip_name }}
+          ZIP_SIZE: ${{ needs.build.outputs.zip_size }}
+          ZIP_SHA256: ${{ needs.build.outputs.zip_sha256 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $repo = $env:REPO
+          $ver = $env:VER
+          $tag = "mac-v$ver"
+          $title = "MTV cho Mac $ver"
+          $zipPath = Join-Path "dist" $env:ZIP_NAME
+          $zipSha256 = $env:ZIP_SHA256
+          $zipSize = [long]$env:ZIP_SIZE
+
+          function Invoke-Gh {
+            $out = & gh @args
+            if ($LASTEXITCODE -ne 0) { throw "Lệnh gh $($args -join ' ') lỗi (mã $LASTEXITCODE)" }
+            $out
+          }
+
+          function TagVersion([string]$t) {
+            try { [version]($t -replace '^[a-z-]*v', '') } catch { [version]"0.0" }
+          }
+
+          function LatestTag {
+            try {
+              ("" + (Invoke-Gh api "repos/$repo/releases/latest" --jq ".tag_name")).Trim()
+            } catch {
+              ""
+            }
+          }
+
+          # --- Bước 3: Release đánh số mac-v<ver> (LUÔN --latest=false) ---
+          & gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Invoke-Gh release upload $tag $zipPath --repo $repo --clobber | Out-Host
+            Invoke-Gh release edit $tag --repo $repo --title $title --notes-file release_notes.md --latest=false | Out-Host
+          } else {
+            Invoke-Gh release create $tag $zipPath --repo $repo --target $env:TARGET_SHA --title $title --notes-file release_notes.md --latest=false | Out-Host
+          }
+          Write-Host "Đã phát hành release $tag (--latest=false)."
+
+          # --- Bước 4: Release cuốn chiếu mtv_macos (ĐK-LM-21, ĐK-LP1-02) ---
+          $rollTag = "mtv_macos"
+          $rollName = "MTV-Mac.zip"
+          $rollTitle = "MTV cho Mac — link cố định (luôn là bản mới nhất)"
+          $rollLink = "https://github.com/$repo/releases/download/$rollTag/$rollName"
+
+          $tags = @(Invoke-Gh api "repos/$repo/releases?per_page=100" --jq '.[].tag_name')
+          $otherMacTags = @($tags | Where-Object { $_ -match '^mac-v[0-9]' -and $_ -ne $tag })
+          $maxMacTag = ($otherMacTags | Sort-Object { TagVersion $_ } -Descending | Select-Object -First 1)
+          $shouldUpdateRolling = (-not $maxMacTag) -or ((TagVersion $tag) -gt (TagVersion $maxMacTag))
+
+          if (-not $shouldUpdateRolling) {
+            Write-Host "ĐK-LM-21: Bỏ qua cập nhật cuốn chiếu $rollTag vì $tag không lớn hơn bản cao nhất hiện có $maxMacTag."
+          } else {
+            $whatNew = (Get-Content "what_new.txt" -Raw -Encoding UTF8).Trim()
+            $rollBody = @(
+              "Tệp ở đây **luôn là bản Mac mới nhất** — link tải không bao giờ đổi:"
+              ""
+              $rollLink
+              ""
+              "Hiện là **bản $ver** (giống hệt tệp của release [$tag](https://github.com/$repo/releases/tag/$tag)) · SHA-256 ``$zipSha256``"
+              ""
+              "Cài đặt trên macOS 12+ (Intel & Apple Silicon): giải nén và kéo ``ConBangTV.app`` vào ``/Applications``. Lần đầu mở nếu macOS chặn: mở System Settings -> Privacy & Security -> Open Anyway."
+              ""
+              "## Có gì mới"
+              ""
+              $whatNew
+            ) -join "`n"
+            [IO.File]::WriteAllText((Join-Path (Get-Location) "link-co-dinh.md"), $rollBody + "`n", (New-Object System.Text.UTF8Encoding $false))
+
+            if ($tags -notcontains $rollTag) {
+              Write-Host "Tạo release giữ link cố định: $rollTag"
+              Invoke-Gh release create $rollTag --repo $repo --title $rollTitle --notes-file link-co-dinh.md --latest=false --target main | Out-Host
+              $tags = @($rollTag) + $tags
+            }
+
+            $roll = ((Invoke-Gh api "repos/$repo/releases/tags/$rollTag") -join "`n") | ConvertFrom-Json
+            $old = $roll.assets | Where-Object { $_.name -eq $rollName }
+            if ($old -and $old.digest -eq "sha256:$zipSha256") {
+              Write-Host "Link cố định đã là bản $ver."
+            } else {
+              $tmpName = "$rollName.moi"
+              $tmpCopy = Join-Path "dist" $tmpName
+              Copy-Item $zipPath $tmpCopy -Force
+              Invoke-Gh release upload $rollTag $tmpCopy --repo $repo --clobber | Out-Host
+
+              $roll = ((Invoke-Gh api "repos/$repo/releases/tags/$rollTag") -join "`n") | ConvertFrom-Json
+              $new = $roll.assets | Where-Object { $_.name -eq $tmpName }
+              if (-not $new -or $new.digest -ne "sha256:$zipSha256") {
+                throw "Tệp tạm $tmpName trên $rollTag không khớp SHA-256 ($zipSha256) — giữ nguyên asset cũ."
+              }
+              if ($old) {
+                Invoke-Gh api -X DELETE "repos/$repo/releases/assets/$($old.id)" | Out-Null
+              }
+              Invoke-Gh api -X PATCH "repos/$repo/releases/assets/$($new.id)" -f "name=$rollName" | Out-Null
+              Write-Host "Link cố định -> bản ${ver}: $rollLink"
+            }
+
+            Invoke-Gh release edit $rollTag --repo $repo --title $rollTitle --notes-file link-co-dinh.md --latest=false | Out-Null
+          }
+
+          # --- Bước 5: Hậu kiểm (ĐK-LM-20, ĐK-LM-22) ---
+          $nowLatest = LatestTag
+          $wantTvTag = @($tags | Where-Object { $_ -match '^v[0-9]' } | Sort-Object { TagVersion $_ } -Descending)[0]
+          if ($wantTvTag -and $nowLatest -ne $wantTvTag) {
+            Write-Warning "Latest đang là '$nowLatest', cần là '$wantTvTag' (bản TV mới nhất) — đang khôi phục."
+            Invoke-Gh release edit $wantTvTag --repo $repo --latest | Out-Null
+            $nowLatest = LatestTag
+          }
+          if ($nowLatest -match '^(mac-v|mtv_macos)') {
+            throw "ĐK-LM-20: Cờ Latest đang trỏ sai vào bản Mac ('$nowLatest') — chặn ngay!"
+          }
+          if ($wantTvTag -and $nowLatest -ne $wantTvTag) {
+            throw "Latest vẫn là '$nowLatest', cần là '$wantTvTag'!"
+          }
+          Write-Host "Latest OK: $nowLatest"
+
+          $pubRel = ((Invoke-Gh api "repos/$repo/releases/tags/$tag") -join "`n") | ConvertFrom-Json
+          $zipAssets = @($pubRel.assets | Where-Object { $_.name -like '*.zip' })
+          if ($zipAssets.Count -ne 1) {
+            throw "ĐK-LM-22: Release $tag phải có đúng 1 tệp .zip, hiện có $($zipAssets.Count)."
+          }
+          $pubAsset = $zipAssets[0]
+          if ($pubAsset.name -ne $env:ZIP_NAME) {
+            throw "Release $tag có tệp '$($pubAsset.name)' thay vì '$($env:ZIP_NAME)'."
+          }
+          if ($pubAsset.digest -ne "sha256:$zipSha256" -or [long]$pubAsset.size -ne $zipSize) {
+            throw "Asset $($env:ZIP_NAME) trên $tag không khớp SHA-256 hoặc kích thước."
+          }
+          Write-Host "Release $tag OK: $($pubAsset.name) ($($pubAsset.size) byte, $($pubAsset.digest))"
+
+          if ($shouldUpdateRolling) {
+            $roll = ((Invoke-Gh api "repos/$repo/releases/tags/$rollTag") -join "`n") | ConvertFrom-Json
+            $rollAsset = $roll.assets | Where-Object { $_.name -eq $rollName }
+            if (-not $rollAsset) { throw "Release $rollTag thiếu tệp $rollName" }
+            if ($rollAsset.digest -ne "sha256:$zipSha256" -or [long]$rollAsset.size -ne $zipSize) {
+              throw "Asset $rollName trên $rollTag không khớp SHA-256 hoặc kích thước."
+            }
+
+            $dlFile = Join-Path "dist" "verify-rolling.zip"
+            $ok = $false
+            foreach ($wait in 0, 5, 15) {
+              if ($wait -gt 0) { Start-Sleep -Seconds $wait }
+              & curl -fsSL -m 120 -o $dlFile $rollLink
+              if ($LASTEXITCODE -eq 0 -and (Test-Path $dlFile)) {
+                $dlSize = (Get-Item $dlFile).Length
+                $dlSha = (Get-FileHash $dlFile -Algorithm SHA256).Hash.ToLower()
+                if ($dlSize -eq $zipSize -and $dlSha -eq $zipSha256) {
+                  $ok = $true
+                  break
+                }
+              }
+            }
+            if (-not $ok) {
+              throw "ĐK-LM-22: Link cố định $rollLink tải về không khớp kích thước ($zipSize) hoặc SHA-256 ($zipSha256)."
+            }
+            Write-Host "Link cố định OK: $rollLink ($zipSize byte, SHA-256 khớp)"
+          }

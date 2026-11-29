@@ -1,0 +1,714 @@
+# Workflow dựng và phát hành bản Linux (.deb, amd64) cho MTV.
+#
+# Lưu ý vận hành & quy tắc đồng bộ phiên bản OTA (linux/core/src/update_check.rs):
+# - App đọc phiên bản từ CARGO_PKG_VERSION (1.8.0 -> rút gọn 1.8) và lọc tag `linux-v<ver>`.
+# - Bản Linux KHÔNG BAO GIỜ đặt cờ `Latest` (`--latest=false` ở cả `linux-v*` và `mtv_linux`)
+#   để `/releases/latest` luôn trỏ vào bản Android TV mới nhất.
+
+name: Linux
+
+on:
+  push:
+    tags:
+      - 'linux-v[0-9]*'
+  workflow_dispatch:
+    inputs:
+      build_release:
+        description: 'Dựng bản chính (--release, .deb) — bắt buộc nếu muốn phát hành'
+        required: false
+        type: boolean
+        default: true
+      build_beta:
+        description: 'Dựng thêm bản thử (debug, có cổng gỡ lỗi 8790) — không bao giờ phát hành'
+        required: false
+        type: boolean
+        default: false
+      publish_release:
+        description: 'Tạo release linux-v<ver> và cập nhật link cố định mtv_linux'
+        required: false
+        type: boolean
+        default: false
+      version:
+        description: 'Ghi đè số bản trong Cargo.toml để THỬ OTA (VD: 1.8.9) — cấm dùng cùng publish_release'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build:
+    name: Build & Verify DEB (Ubuntu 22.04)
+    if: ${{ github.event_name == 'push' || inputs.build_release || inputs.build_beta || inputs.publish_release }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    outputs:
+      deb_name: ${{ steps.verify.outputs.deb_name }}
+      deb_sha256: ${{ steps.verify.outputs.deb_sha256 }}
+      deb_size: ${{ steps.verify.outputs.deb_size }}
+      ver_short: ${{ steps.meta.outputs.ver_short }}
+      ver_full: ${{ steps.meta.outputs.ver_full }}
+      commit_short: ${{ steps.meta.outputs.commit_short }}
+      has_release: ${{ steps.meta.outputs.has_release }}
+      has_beta: ${{ steps.meta.outputs.has_beta }}
+
+    steps:
+      - name: Bước 1 — Checkout mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Bước 2 — Cài gói hệ thống (GTK3, WebKitGTK 4.1, dpkg-dev)
+        id: tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libssl-dev pkg-config dpkg-dev binutils
+          RUSTC_VER=$(rustc --version)
+          CARGO_VER=$(cargo --version)
+          DPKG_VER=$(dpkg-deb --version | head -n 1)
+          GLIBC_VER=$(ldd --version | head -n 1)
+          {
+            echo "### Công cụ dựng Linux (ubuntu-22.04)"
+            echo "- \`$RUSTC_VER\`"
+            echo "- \`$CARGO_VER\`"
+            echo "- \`$DPKG_VER\`"
+            echo "- \`$GLIBC_VER\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bước 3 — Cache Rust (Cargo & linux/target)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "linux -> target"
+
+      - name: Bước 4 — Xác định phiên bản và chế độ dựng (meta)
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          IN_BUILD_RELEASE: ${{ inputs.build_release }}
+          IN_BUILD_BETA: ${{ inputs.build_beta }}
+          IN_PUBLISH_RELEASE: ${{ inputs.publish_release }}
+          IN_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          IS_TAG="false"
+          HAS_RELEASE="false"
+          HAS_BETA="false"
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            IS_TAG="true"
+            HAS_RELEASE="true"
+            HAS_BETA="false"
+          else
+            if [ "$IN_PUBLISH_RELEASE" = "true" ] && [ "$IN_BUILD_RELEASE" != "true" ]; then
+              echo "::error::publish_release=true bắt buộc build_release=true (không thể phát hành khi không dựng bản chính)."
+              exit 1
+            fi
+            if [ "$IN_PUBLISH_RELEASE" = "true" ] && [ -n "$IN_VERSION" ]; then
+              echo "::error::Cấm dùng version ghi đè ($IN_VERSION) cùng publish_release=true."
+              exit 1
+            fi
+            [ "$IN_BUILD_RELEASE" = "true" ] && HAS_RELEASE="true"
+            [ "$IN_BUILD_BETA" = "true" ] && HAS_BETA="true"
+          fi
+
+          CARGO_VER=$(python3 -c 'import re, pathlib; s = pathlib.Path("linux/Cargo.toml").read_text(encoding="utf-8"); m = re.search(r"(?m)^version\s*=\s*\"([0-9]+\.[0-9]+(?:\.[0-9]+)?)\"", s); assert m; print(m.group(1))')
+          VER_FULL=$(python3 -c 'import sys; p = sys.argv[1].split("."); print(f"{p[0]}.{p[1]}.0" if len(p) == 2 else sys.argv[1])' "$CARGO_VER")
+          VER_SHORT="${VER_FULL%.0}"
+
+          # ĐK-LP1-03: nếu có inputs.version (chỉ khi publish_release=false), ghi đè vào linux/Cargo.toml:13 trước build
+          if [ -n "$IN_VERSION" ]; then
+            RAW_VER=$(echo "$IN_VERSION" | xargs)
+            if ! [[ "$RAW_VER" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; then
+              echo "::error::inputs.version '$RAW_VER' không hợp lệ (dạng X.Y hoặc X.Y.Z)."
+              exit 1
+            fi
+            VER_FULL=$(python3 -c 'import sys; p = sys.argv[1].split("."); print(f"{p[0]}.{p[1]}.0" if len(p) == 2 else sys.argv[1])' "$RAW_VER")
+            VER_SHORT="${VER_FULL%.0}"
+            python3 - "$VER_FULL" <<'PY'
+          import pathlib, re, sys
+          p = pathlib.Path("linux/Cargo.toml")
+          s = p.read_text(encoding="utf-8")
+          new_s, n = re.subn(r'(?m)^version\s*=\s*"[^"]+"', f'version = "{sys.argv[1]}"', s, count=1)
+          assert n == 1, "Không tìm thấy dòng version trong linux/Cargo.toml"
+          p.write_text(new_s, encoding="utf-8")
+          PY
+            echo "Đã ghi đè version = \"$VER_FULL\" trong linux/Cargo.toml (chỉ thử OTA)."
+          fi
+
+          if [ "$IS_TAG" = "true" ]; then
+            TAG_VER="${REF_NAME#linux-v}"
+            if ! [[ "$TAG_VER" =~ ^[0-9]+\.[0-9]+(\.[1-9][0-9]*)?$ ]]; then
+              echo "::error::Tag '$REF_NAME' không hợp lệ (phải khớp linux-vX.Y hoặc linux-vX.Y.Z với Z > 0)."
+              exit 1
+            fi
+            if [ "$TAG_VER" != "$VER_SHORT" ]; then
+              echo "::error::Tag '$REF_NAME' ($TAG_VER) lệch với version trong linux/Cargo.toml ($VER_SHORT)."
+              exit 1
+            fi
+          fi
+
+          COMMIT_SHORT=$(git rev-parse --short HEAD)
+          {
+            echo "ver_full=$VER_FULL"
+            echo "ver_short=$VER_SHORT"
+            echo "commit_short=$COMMIT_SHORT"
+            echo "has_release=$HAS_RELEASE"
+            echo "has_beta=$HAS_BETA"
+          } >> "$GITHUB_OUTPUT"
+          echo "meta: ver_full=$VER_FULL ver_short=$VER_SHORT commit=$COMMIT_SHORT release=$HAS_RELEASE beta=$HAS_BETA tag=$IS_TAG"
+
+      - name: Bước 5 — Chuẩn bị keys/nextdns.txt & dọn fingerprint Cargo (ĐK-W1-05, ĐK-LP1-05)
+        env:
+          NEXTDNS_ID: ${{ secrets.NEXTDNS_ID }}
+          HAS_BETA: ${{ steps.meta.outputs.has_beta }}
+        run: |
+          set -euo pipefail
+          if [ -n "$NEXTDNS_ID" ]; then
+            ID=$(echo "$NEXTDNS_ID" | xargs)
+            if ! [[ "$ID" =~ ^[a-z0-9]+$ ]]; then
+              echo "::error::Secret NEXTDNS_ID không hợp lệ (chỉ cho phép ^[a-z0-9]+$ theo linux/core/build.rs:15)."
+              exit 1
+            fi
+            mkdir -p keys
+            printf '%s' "$ID" > keys/nextdns.txt
+            echo "Đã cấu hình keys/nextdns.txt từ secret NEXTDNS_ID."
+          else
+            rm -f keys/nextdns.txt
+            echo "::warning::Secret NEXTDNS_ID trống — ứng dụng sẽ dùng DoH/DoT mặc định (Cloudflare / Google)."
+          fi
+
+          touch linux/core/build.rs linux/core/src/doh.rs
+          rm -rf linux/target/release/.fingerprint/conbang-* linux/target/release/deps/*conbang* linux/target/release/mtv
+          if [ "$HAS_BETA" = "true" ]; then
+            rm -rf linux/target/debug/.fingerprint/conbang-* linux/target/debug/deps/*conbang* linux/target/debug/mtv
+          fi
+
+      - name: Bước 6 — Verification Gate mã nguồn
+        run: |
+          set -euo pipefail
+          UPDATE_FILE="linux/core/src/update_check.rs"
+          grep -qF "https://api.github.com/repos/maptoan/MTV/releases?per_page=100" "$UPDATE_FILE" || {
+            echo "::error::URL API tự cập nhật trong $UPDATE_FILE chưa trỏ về maptoan/MTV."
+            exit 1
+          }
+          grep -qF "https://github.com/maptoan/MTV/releases" "$UPDATE_FILE" || {
+            echo "::error::URL trang release trong $UPDATE_FILE chưa trỏ về maptoan/MTV."
+            exit 1
+          }
+          if grep -rnE --exclude-dir=target "conbangtv/ChimToTV|Circling5714|t\.me/tivikit|9192365" linux/; then
+            echo "::error::Phát hiện chuỗi định danh cũ của tác giả còn sót trong linux/."
+            exit 1
+          fi
+          echo "Verification Gate nguồn Linux đạt."
+
+      - name: Bước 7 — Chạy cargo test -p conbang-core (ĐK-LM-07)
+        working-directory: linux
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_BUILD_JOBS: '2'
+        run: cargo test -p conbang-core --color never
+
+      - name: Bước 8a — Dựng bản chính (Release) & đóng gói .deb
+        if: ${{ steps.meta.outputs.has_release == 'true' }}
+        working-directory: linux
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_BUILD_JOBS: '2'
+        run: |
+          set -euo pipefail
+          cargo build --release --color never
+          bash packaging/make-deb.sh target/release/mtv ../dist/linux/release
+
+      - name: Bước 8b — Dựng bản thử (Beta) & đóng gói .deb
+        if: ${{ steps.meta.outputs.has_beta == 'true' }}
+        working-directory: linux
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_BUILD_JOBS: '2'
+        run: |
+          set -euo pipefail
+          cargo build --color never
+          bash packaging/make-deb.sh target/debug/mtv ../dist/linux/beta thu
+
+      - name: Bước 9 — Chốt chặn kiểm chứng sau build (ĐK-LM-01..08)
+        id: verify
+        if: ${{ github.event_name == 'push' || inputs.build_release }}
+        env:
+          VER_SHORT: ${{ steps.meta.outputs.ver_short }}
+          VER_FULL: ${{ steps.meta.outputs.ver_full }}
+          COMMIT_SHORT: ${{ steps.meta.outputs.commit_short }}
+          NEXTDNS_ID: ${{ secrets.NEXTDNS_ID }}
+        run: |
+          set -euo pipefail
+          # ĐK-LM-01: đúng 1 tệp Release .deb (không lẫn -thu-) và đúng tên MTV-Linux-<ver_short>.deb
+          REL_FILES=()
+          while IFS= read -r f; do
+            [ -n "$f" ] && REL_FILES+=("$f")
+          done < <(find dist/linux/release -maxdepth 1 -type f -name '*.deb' ! -name '*-thu-*' | sort)
+          if [ "${#REL_FILES[@]}" -ne 1 ]; then
+            echo "::error::ĐK-LM-01: Cần đúng 1 tệp Release .deb trong dist/linux/release/, tìm thấy ${#REL_FILES[@]}."
+            exit 1
+          fi
+          ALL_DEBS=$(find dist/linux/release -maxdepth 1 -type f -name '*.deb' | wc -l)
+          if [ "$ALL_DEBS" -ne 1 ]; then
+            echo "::error::ĐK-LM-01: Thư mục dist/linux/release/ chỉ được chứa 1 tệp .deb, hiện có $ALL_DEBS."
+            exit 1
+          fi
+
+          DEB_NAME="MTV-Linux-${VER_SHORT}.deb"
+          DEB_PATH="dist/linux/release/${DEB_NAME}"
+          if [ "${REL_FILES[0]}" != "$DEB_PATH" ]; then
+            echo "::error::ĐK-LM-01: Tên tệp '${REL_FILES[0]}' không khớp '$DEB_PATH'."
+            exit 1
+          fi
+
+          PKG_NAME=$(dpkg-deb -f "$DEB_PATH" Package)
+          PKG_VER=$(dpkg-deb -f "$DEB_PATH" Version)
+          PKG_ARCH=$(dpkg-deb -f "$DEB_PATH" Architecture)
+          [ "$PKG_NAME" = "mtv" ] || { echo "::error::ĐK-LM-01: Package=$PKG_NAME != mtv"; exit 1; }
+          [ "$PKG_VER" = "$VER_FULL" ] || { echo "::error::ĐK-LM-01: Version=$PKG_VER != $VER_FULL"; exit 1; }
+          [ "$PKG_ARCH" = "amd64" ] || { echo "::error::ĐK-LM-01: Architecture=$PKG_ARCH != amd64"; exit 1; }
+
+          # ĐK-LM-02: cấu trúc gói .deb
+          DEB_LIST=$(dpkg-deb -c "$DEB_PATH")
+          echo "$DEB_LIST" | grep -qE '^-rwx.* \./usr/bin/mtv$' || { echo "::error::ĐK-LM-02: Thiếu ./usr/bin/mtv có quyền thực thi."; exit 1; }
+          for req in \
+            "./usr/share/applications/vn.mtv.tv.desktop" \
+            "./usr/share/icons/hicolor/32x32/apps/vn.mtv.tv.png" \
+            "./usr/share/icons/hicolor/48x48/apps/vn.mtv.tv.png" \
+            "./usr/share/icons/hicolor/64x64/apps/vn.mtv.tv.png" \
+            "./usr/share/icons/hicolor/128x128/apps/vn.mtv.tv.png" \
+            "./usr/share/icons/hicolor/256x256/apps/vn.mtv.tv.png" \
+            "./usr/share/icons/hicolor/512x512/apps/vn.mtv.tv.png" \
+            "./usr/share/metainfo/vn.mtv.tv.metainfo.xml" \
+            "./usr/share/doc/mtv/Inter-OFL.txt"; do
+            echo "$DEB_LIST" | grep -qF " $req" || { echo "::error::ĐK-LM-02: Thiếu $req trong .deb."; exit 1; }
+          done
+
+          # Giải nén .deb để kiểm tra binary bên trong
+          CHK=$(mktemp -d)
+          trap 'rm -rf "$CHK"' EXIT
+          dpkg-deb -x "$DEB_PATH" "$CHK"
+          BIN="$CHK/usr/bin/mtv"
+
+          # ĐK-LM-03: tương thích glibc <= 2.35
+          MAX_GLIBC=$(objdump -T "$BIN" | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sed 's/^GLIBC_//' | sort -Vu | tail -n 1 || true)
+          python3 - "$MAX_GLIBC" <<'PY'
+          import sys
+          ver = sys.argv[1]
+          assert ver, "Không đọc được ký hiệu GLIBC từ objdump -T"
+          parts = tuple(int(x) for x in ver.split("."))
+          assert parts <= (2, 35, 999), f"ĐK-LM-03: GLIBC_{ver} > 2.35"
+          print(f"ĐK-LM-03 OK: GLIBC cao nhất = {ver} (<= 2.35)")
+          PY
+
+          # ĐK-LM-04 + ĐK-LP1-01: không lọt cổng gỡ lỗi (dùng grep -aFc, KHÔNG dùng strings cho chuỗi có dấu)
+          DBG_STR_CNT=$(grep -aFc "Cổng gỡ lỗi" "$BIN" || true)
+          DBG_PORT_CNT=$(grep -aFc "127.0.0.1:8790" "$BIN" || true)
+          if [ "$DBG_STR_CNT" -ne 0 ] || [ "$DBG_PORT_CNT" -ne 0 ]; then
+            echo "::error::ĐK-LM-04: Phát hiện cổng gỡ lỗi trong binary Release (str=$DBG_STR_CNT, port=$DBG_PORT_CNT)."
+            exit 1
+          fi
+
+          # ĐK-LM-05: nguồn sạch trong binary
+          BIN_STRINGS=$(strings "$BIN")
+          echo "$BIN_STRINGS" | grep -qF "api.github.com/repos/maptoan/MTV/releases" || {
+            echo "::error::ĐK-LM-05: Binary thiếu URL maptoan/MTV."
+            exit 1
+          }
+          if echo "$BIN_STRINGS" | grep -qE "conbangtv/ChimToTV|t\.me/tivikit|9192365"; then
+            echo "::error::ĐK-LM-05: Phát hiện chuỗi tác giả cũ trong binary Release."
+            exit 1
+          fi
+
+          # ĐK-LM-06: NextDNS đã nhúng
+          DNS_STATUS="trống (cảnh báo)"
+          if [ -n "$NEXTDNS_ID" ]; then
+            ID=$(echo "$NEXTDNS_ID" | xargs)
+            if echo "$BIN_STRINGS" | grep -qF "$ID"; then
+              DNS_STATUS="khớp"
+              echo "ĐK-LM-06 OK: NextDNS đã nhúng vào binary."
+            else
+              echo "::error::ĐK-LM-06: Không tìm thấy NEXTDNS_ID đã nhúng trong binary."
+              exit 1
+            fi
+          else
+            echo "::warning::ĐK-LM-06: Secret NEXTDNS_ID trống."
+          fi
+
+          # ĐK-LM-08: kích thước (2 MiB < size < 30 MiB) & SHA-256
+          DEB_SIZE=$(stat -c%s "$DEB_PATH")
+          if [ "$DEB_SIZE" -le 2097152 ] || [ "$DEB_SIZE" -ge 31457280 ]; then
+            echo "::error::ĐK-LM-08: Kích thước $DEB_NAME ($DEB_SIZE byte) ngoài khoảng 2–30 MiB."
+            exit 1
+          fi
+          DEB_SHA256=$(sha256sum "$DEB_PATH" | awk '{print $1}')
+
+          {
+            echo "deb_name=$DEB_NAME"
+            echo "deb_sha256=$DEB_SHA256"
+            echo "deb_size=$DEB_SIZE"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "## Kiểm chứng bản dựng Linux"
+            echo ""
+            echo "| Hạng mục | Giá trị |"
+            echo "| :--- | :--- |"
+            echo "| Tên tệp Release | \`$DEB_NAME\` |"
+            echo "| Phiên bản | \`$VER_SHORT\` (gói \`$PKG_VER\`, \`$PKG_ARCH\`) |"
+            echo "| Commit | \`$COMMIT_SHORT\` |"
+            echo "| GLIBC tối đa | \`$MAX_GLIBC\` |"
+            echo "| Kích thước (byte) | \`$DEB_SIZE\` |"
+            echo "| SHA-256 | \`$DEB_SHA256\` |"
+            echo "| NextDNS | $DNS_STATUS |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Bước 10a — Upload artifact Release
+        if: ${{ github.event_name == 'push' || inputs.build_release }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: MTV-Linux-${{ steps.meta.outputs.ver_short }}-deb
+          path: dist/linux/release/MTV-Linux-${{ steps.meta.outputs.ver_short }}.deb
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Bước 10b — Upload artifact Beta
+        if: ${{ steps.meta.outputs.has_beta == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: MTV-Linux-${{ steps.meta.outputs.ver_short }}-thu-${{ github.run_number }}-deb
+          path: dist/linux/beta/*.deb
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Bước 11 — Dọn keys/nextdns.txt
+        if: always()
+        run: rm -rf keys
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/linux-v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_release) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Bước 1a — Checkout mã nguồn (đọc CHANGELOG.md)
+        uses: actions/checkout@v4
+
+      - name: Bước 1b — Tải Artifact Release từ job build
+        uses: actions/download-artifact@v4
+        with:
+          name: MTV-Linux-${{ needs.build.outputs.ver_short }}-deb
+          path: dist
+
+      - name: Bước 1c — Kiểm tra SHA-256 Artifact
+        env:
+          DEB_NAME: ${{ needs.build.outputs.deb_name }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.deb_sha256 }}
+          EXPECTED_SIZE: ${{ needs.build.outputs.deb_size }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $debPath = Join-Path "dist" $env:DEB_NAME
+          if (-not (Test-Path $debPath)) {
+            Write-Host "::error::Không tìm thấy $debPath sau khi tải artifact"
+            exit 1
+          }
+          $actualSha = (Get-FileHash $debPath -Algorithm SHA256).Hash.ToLower()
+          $actualSize = (Get-Item $debPath).Length
+          if ($actualSha -ne $env:EXPECTED_SHA256 -or "$actualSize" -ne $env:EXPECTED_SIZE) {
+            Write-Host "::error::Artifact $debPath không khớp SHA-256 hoặc kích thước từ job build"
+            exit 1
+          }
+          Write-Host "Artifact hợp lệ: $debPath ($actualSize byte, $actualSha)"
+
+      - name: Bước 1d — Kiểm tra commit thuộc main (ĐK-LM-17) và tag thừa kế (ĐK-LM-18)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          VER: ${{ needs.build.outputs.ver_short }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $repo = $env:REPO
+          $targetSha = $env:TARGET_SHA
+          $tag = "linux-v$($env:VER)"
+
+          $cmpStatus = ("" + (& gh api "repos/$repo/compare/main...$targetSha" --jq ".status")).Trim()
+          if ($LASTEXITCODE -ne 0) { throw "Không thể kiểm tra compare/main...$targetSha" }
+          if ($cmpStatus -notin @("identical", "behind")) {
+            throw "ĐK-LM-17: Commit $targetSha không nằm trong lịch sử nhánh main (status=$cmpStatus) — từ chối phát hành."
+          }
+          Write-Host "ĐK-LM-17 OK: commit $targetSha thuộc main (status=$cmpStatus)."
+
+          $refJson = & gh api "repos/$repo/git/ref/tags/$tag" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $refJson) {
+            $refObj = ($refJson -join "`n") | ConvertFrom-Json
+            $tagCommit = $refObj.object.sha
+            if ($refObj.object.type -eq "tag") {
+              $tagCommit = ("" + (& gh api "repos/$repo/git/tags/$($refObj.object.sha)" --jq ".object.sha")).Trim()
+              if ($LASTEXITCODE -ne 0) { throw "Không thể giải tham chiếu annotated tag $tag" }
+            }
+            if ($tagCommit -ne $targetSha) {
+              throw "ĐK-LM-18: Tag $tag đang trỏ commit khác ($tagCommit != $targetSha, có thể là tag thừa kế của tác giả) — hãy xóa tag trước."
+            }
+            Write-Host "ĐK-LM-18 OK: tag $tag trỏ đúng $targetSha."
+          } else {
+            Write-Host "ĐK-LM-18 OK: tag $tag chưa tồn tại trên remote."
+          }
+
+      - name: Bước 2 — Dựng release_notes.md (ĐK-LM-19, ĐK-LP1-04)
+        env:
+          VER: ${{ needs.build.outputs.ver_short }}
+          VER_FULL: ${{ needs.build.outputs.ver_full }}
+          COMMIT_SHORT: ${{ needs.build.outputs.commit_short }}
+          DEB_NAME: ${{ needs.build.outputs.deb_name }}
+          DEB_SIZE: ${{ needs.build.outputs.deb_size }}
+          DEB_SHA256: ${{ needs.build.outputs.deb_sha256 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = $env:VER
+          $filteredLines = New-Object System.Collections.Generic.List[string]
+
+          if (Test-Path "CHANGELOG.md") {
+            $lines = Get-Content "CHANGELOG.md" -Encoding UTF8
+            $inSection = $false
+            $sectionLines = New-Object System.Collections.Generic.List[string]
+            foreach ($line in $lines) {
+              # Dừng đọc ngay khi gặp dải phân cách --- của CHANGELOG.md (tránh khớp mục cũ của tác giả)
+              if ($line -match '^---$') { break }
+              if ($line -match "^##\s+Linux\s+$([regex]::Escape($ver))(\s|$|—|-)") {
+                $inSection = $true
+                continue
+              }
+              if ($inSection) {
+                if ($line -match '^##\s+') { break }
+                $sectionLines.Add($line)
+              }
+            }
+
+            $skipContinuation = $false
+            foreach ($line in $sectionLines) {
+              if ($line -match '^\s*$' -and $filteredLines.Count -eq 0) { continue }
+              if ($line -match '^(Anh:|Côn Bằng TV)') { continue }
+              if ($line -match '^- (bản |Thử:|Đăng lúc |Trang giới thiệu:)') {
+                $skipContinuation = $true
+                continue
+              }
+              if ($skipContinuation) {
+                if ($line -match '^\s+\S') { continue }
+                if ($line -match '^\s*$') { $skipContinuation = $false; continue }
+                $skipContinuation = $false
+              }
+              $filteredLines.Add($line)
+            }
+          }
+
+          $whatNew = ($filteredLines -join "`n").Trim()
+          if ([string]::IsNullOrWhiteSpace($whatNew)) {
+            $whatNew = "- Bản dựng tự động MTV cho Linux $ver (commit $($env:COMMIT_SHORT))."
+          }
+
+          $notes = @(
+            "## Có gì mới"
+            ""
+            $whatNew
+            ""
+            "## Thông tin kiểm chứng (SHA-256)"
+            ""
+            "| Thông số | Giá trị |"
+            "| :--- | :--- |"
+            "| Tên tệp | ``$($env:DEB_NAME)`` |"
+            "| Phiên bản | ``$ver`` (gói ``$($env:VER_FULL)``) |"
+            "| Commit | ``$($env:COMMIT_SHORT)`` |"
+            "| Kích thước (byte) | ``$($env:DEB_SIZE)`` |"
+            "| SHA-256 | ``$($env:DEB_SHA256)`` |"
+          ) -join "`n"
+
+          if ($notes -notmatch '(?m)^\s*##\s*Có gì mới') {
+            Write-Host "::error::ĐK-LM-19: release_notes.md thiếu tiêu đề '## Có gì mới'"
+            exit 1
+          }
+
+          [IO.File]::WriteAllText((Join-Path (Get-Location) "release_notes.md"), $notes + "`n", (New-Object System.Text.UTF8Encoding $false))
+          [IO.File]::WriteAllText((Join-Path (Get-Location) "what_new.txt"), $whatNew, (New-Object System.Text.UTF8Encoding $false))
+          Write-Host "Đã tạo release_notes.md:"
+          Write-Host $notes
+
+      - name: Bước 3 & 4 & 5 — Tạo release linux-v*, cập nhật mtv_linux & hậu kiểm (ĐK-LM-20..22)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+          VER: ${{ needs.build.outputs.ver_short }}
+          DEB_NAME: ${{ needs.build.outputs.deb_name }}
+          DEB_SIZE: ${{ needs.build.outputs.deb_size }}
+          DEB_SHA256: ${{ needs.build.outputs.deb_sha256 }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $repo = $env:REPO
+          $ver = $env:VER
+          $tag = "linux-v$ver"
+          $title = "MTV cho Linux $ver"
+          $debPath = Join-Path "dist" $env:DEB_NAME
+          $debSha256 = $env:DEB_SHA256
+          $debSize = [long]$env:DEB_SIZE
+
+          function Invoke-Gh {
+            $out = & gh @args
+            if ($LASTEXITCODE -ne 0) { throw "Lệnh gh $($args -join ' ') lỗi (mã $LASTEXITCODE)" }
+            $out
+          }
+
+          function TagVersion([string]$t) {
+            try { [version]($t -replace '^[a-z-]*v', '') } catch { [version]"0.0" }
+          }
+
+          function LatestTag {
+            try {
+              ("" + (Invoke-Gh api "repos/$repo/releases/latest" --jq ".tag_name")).Trim()
+            } catch {
+              ""
+            }
+          }
+
+          # --- Bước 3: Release đánh số linux-v<ver> (LUÔN --latest=false) ---
+          & gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Invoke-Gh release upload $tag $debPath --repo $repo --clobber | Out-Host
+            Invoke-Gh release edit $tag --repo $repo --title $title --notes-file release_notes.md --latest=false | Out-Host
+          } else {
+            Invoke-Gh release create $tag $debPath --repo $repo --target $env:TARGET_SHA --title $title --notes-file release_notes.md --latest=false | Out-Host
+          }
+          Write-Host "Đã phát hành release $tag (--latest=false)."
+
+          # --- Bước 4: Release cuốn chiếu mtv_linux (ĐK-LM-21, ĐK-LP1-02) ---
+          $rollTag = "mtv_linux"
+          $rollName = "MTV-Linux.deb"
+          $rollTitle = "MTV cho Linux — link cố định (luôn là bản mới nhất)"
+          $rollLink = "https://github.com/$repo/releases/download/$rollTag/$rollName"
+
+          $tags = @(Invoke-Gh api "repos/$repo/releases?per_page=100" --jq '.[].tag_name')
+          $otherLinuxTags = @($tags | Where-Object { $_ -match '^linux-v[0-9]' -and $_ -ne $tag })
+          $maxLinuxTag = ($otherLinuxTags | Sort-Object { TagVersion $_ } -Descending | Select-Object -First 1)
+          $shouldUpdateRolling = (-not $maxLinuxTag) -or ((TagVersion $tag) -gt (TagVersion $maxLinuxTag))
+
+          if (-not $shouldUpdateRolling) {
+            Write-Host "ĐK-LM-21: Bỏ qua cập nhật cuốn chiếu $rollTag vì $tag không lớn hơn bản cao nhất hiện có $maxLinuxTag."
+          } else {
+            $whatNew = (Get-Content "what_new.txt" -Raw -Encoding UTF8).Trim()
+            $rollBody = @(
+              "Tệp ở đây **luôn là bản Linux mới nhất** — link tải không bao giờ đổi:"
+              ""
+              $rollLink
+              ""
+              "Hiện là **bản $ver** (giống hệt tệp của release [$tag](https://github.com/$repo/releases/tag/$tag)) · SHA-256 ``$debSha256``"
+              ""
+              "Cài đặt trên Ubuntu 22.04+ / Linux Mint 21+ / Debian 12+: ``sudo apt install ./MTV-Linux.deb``. Đã cài rồi thì app tự kiểm tra và cập nhật."
+              ""
+              "## Có gì mới"
+              ""
+              $whatNew
+            ) -join "`n"
+            [IO.File]::WriteAllText((Join-Path (Get-Location) "link-co-dinh.md"), $rollBody + "`n", (New-Object System.Text.UTF8Encoding $false))
+
+            if ($tags -notcontains $rollTag) {
+              Write-Host "Tạo release giữ link cố định: $rollTag"
+              Invoke-Gh release create $rollTag --repo $repo --title $rollTitle --notes-file link-co-dinh.md --latest=false --target main | Out-Host
+              $tags = @($rollTag) + $tags
+            }
+
+            $roll = ((Invoke-Gh api "repos/$repo/releases/tags/$rollTag") -join "`n") | ConvertFrom-Json
+            $old = $roll.assets | Where-Object { $_.name -eq $rollName }
+            if ($old -and $old.digest -eq "sha256:$debSha256") {
+              Write-Host "Link cố định đã là bản $ver."
+            } else {
+              $tmpName = "$rollName.moi"
+              $tmpCopy = Join-Path "dist" $tmpName
+              Copy-Item $debPath $tmpCopy -Force
+              Invoke-Gh release upload $rollTag $tmpCopy --repo $repo --clobber | Out-Host
+
+              $roll = ((Invoke-Gh api "repos/$repo/releases/tags/$rollTag") -join "`n") | ConvertFrom-Json
+              $new = $roll.assets | Where-Object { $_.name -eq $tmpName }
+              if (-not $new -or $new.digest -ne "sha256:$debSha256") {
+                throw "Tệp tạm $tmpName trên $rollTag không khớp SHA-256 ($debSha256) — giữ nguyên asset cũ."
+              }
+              if ($old) {
+                Invoke-Gh api -X DELETE "repos/$repo/releases/assets/$($old.id)" | Out-Null
+              }
+              Invoke-Gh api -X PATCH "repos/$repo/releases/assets/$($new.id)" -f "name=$rollName" | Out-Null
+              Write-Host "Link cố định -> bản ${ver}: $rollLink"
+            }
+
+            Invoke-Gh release edit $rollTag --repo $repo --title $rollTitle --notes-file link-co-dinh.md --latest=false | Out-Null
+          }
+
+          # --- Bước 5: Hậu kiểm (ĐK-LM-20, ĐK-LM-22) ---
+          $nowLatest = LatestTag
+          $wantTvTag = @($tags | Where-Object { $_ -match '^v[0-9]' } | Sort-Object { TagVersion $_ } -Descending)[0]
+          if ($wantTvTag -and $nowLatest -ne $wantTvTag) {
+            Write-Warning "Latest đang là '$nowLatest', cần là '$wantTvTag' (bản TV mới nhất) — đang khôi phục."
+            Invoke-Gh release edit $wantTvTag --repo $repo --latest | Out-Null
+            $nowLatest = LatestTag
+          }
+          if ($nowLatest -match '^(linux-v|mtv_linux)') {
+            throw "ĐK-LM-20: Cờ Latest đang trỏ sai vào bản Linux ('$nowLatest') — chặn ngay!"
+          }
+          if ($wantTvTag -and $nowLatest -ne $wantTvTag) {
+            throw "Latest vẫn là '$nowLatest', cần là '$wantTvTag'!"
+          }
+          Write-Host "Latest OK: $nowLatest"
+
+          $pubRel = ((Invoke-Gh api "repos/$repo/releases/tags/$tag") -join "`n") | ConvertFrom-Json
+          $debAssets = @($pubRel.assets | Where-Object { $_.name -like '*.deb' })
+          if ($debAssets.Count -ne 1) {
+            throw "ĐK-LM-22: Release $tag phải có đúng 1 tệp .deb, hiện có $($debAssets.Count)."
+          }
+          $pubAsset = $debAssets[0]
+          if ($pubAsset.name -ne $env:DEB_NAME) {
+            throw "Release $tag có tệp '$($pubAsset.name)' thay vì '$($env:DEB_NAME)'."
+          }
+          if ($pubAsset.digest -ne "sha256:$debSha256" -or [long]$pubAsset.size -ne $debSize) {
+            throw "Asset $($env:DEB_NAME) trên $tag không khớp SHA-256 hoặc kích thước."
+          }
+          Write-Host "Release $tag OK: $($pubAsset.name) ($($pubAsset.size) byte, $($pubAsset.digest))"
+
+          if ($shouldUpdateRolling) {
+            $roll = ((Invoke-Gh api "repos/$repo/releases/tags/$rollTag") -join "`n") | ConvertFrom-Json
+            $rollAsset = $roll.assets | Where-Object { $_.name -eq $rollName }
+            if (-not $rollAsset) { throw "Release $rollTag thiếu tệp $rollName" }
+            if ($rollAsset.digest -ne "sha256:$debSha256" -or [long]$rollAsset.size -ne $debSize) {
+              throw "Asset $rollName trên $rollTag không khớp SHA-256 hoặc kích thước."
+            }
+
+            $dlFile = Join-Path "dist" "verify-rolling.deb"
+            $ok = $false
+            foreach ($wait in 0, 5, 15) {
+              if ($wait -gt 0) { Start-Sleep -Seconds $wait }
+              & curl -fsSL -m 120 -o $dlFile $rollLink
+              if ($LASTEXITCODE -eq 0 -and (Test-Path $dlFile)) {
+                $dlSize = (Get-Item $dlFile).Length
+                $dlSha = (Get-FileHash $dlFile -Algorithm SHA256).Hash.ToLower()
+                if ($dlSize -eq $debSize -and $dlSha -eq $debSha256) {
+                  $ok = $true
+                  break
+                }
+              }
+            }
+            if (-not $ok) {
+              throw "ĐK-LM-22: Link cố định $rollLink tải về không khớp kích thước ($debSize) hoặc SHA-256 ($debSha256)."
+            }
+            Write-Host "Link cố định OK: $rollLink ($debSize byte, SHA-256 khớp)"
+          }

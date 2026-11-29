@@ -9,6 +9,20 @@ Bản Windows (Windows 10 / 11, một tệp `.exe`) ghi riêng với tiêu đề
 Bản Mac (macOS 12+) ghi riêng với tiêu đề "Mac …", tag `mac-v…`.
 Bản Linux (Ubuntu 22.04+ / Linux Mint 21+ / Debian 12+, tệp `.deb`) ghi riêng với tiêu đề "Linux …", tag `linux-v…`.
 
+## Mac 1.28 — 29/11/2026 (Phát hành MTV đầu tiên)
+
+- Đây là bản **MTV** đầu tiên cho macOS (Mac Catalyst, macOS 12+, `x86_64` + `arm64`, mã gói `vn.mtv.tv`, repo `maptoan/MTV`).
+- Dựng và kiểm thử tự động qua GitHub Actions (`mac.yml`).
+- Cập nhật luồng tự cập nhật (`maptoan/MTV`) và kênh báo lỗi (`github.com/maptoan/MTV/issues`).
+- Phát hành tệp `MTV-Mac-1.28.zip` (build `36`, ký ad-hoc) và link cố định `mtv_macos/MTV-Mac.zip`.
+
+## Linux 1.8 — 29/11/2026 (Phát hành MTV đầu tiên)
+
+- Đây là bản **MTV** đầu tiên cho Linux (Ubuntu 22.04+ / Linux Mint 21+ / Debian 12+, gói `.deb` `amd64`, mã gói `mtv`, repo `maptoan/MTV`).
+- Dựng và kiểm thử tự động qua GitHub Actions (`linux.yml` trên `ubuntu-22.04`).
+- Cập nhật luồng tự cập nhật (`maptoan/MTV`) và kênh báo lỗi (`github.com/maptoan/MTV/issues`).
+- Phát hành tệp `MTV-Linux-1.8.deb` (bản đầy đủ `1.8.0`) và link cố định `mtv_linux/MTV-Linux.deb`.
+
 ## iPad / iPhone 1.28 — 27/11/2026 (Chưa phát hành — đang chờ cài thử trên máy thật)
 
 - Đây là bản **MTV** đầu tiên cho iPad / iPhone (`vn.mtv.tv`, repo `maptoan/MTV`).
