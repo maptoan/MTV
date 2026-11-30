@@ -354,9 +354,15 @@ struct StatusView: View {
             VStack(spacing: 16) {
                 Text(text).appFont(17).foregroundColor(Theme.text).multilineTextAlignment(.center)
                 if retry {
-                    Button("Thử lại") { app.retryNow() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(Theme.brand)
+                    HStack(spacing: 12) {
+                        Button(app.retryTitle ?? "Thử lại") { app.retryNow() }
+                            .buttonStyle(.borderedProminent)
+                            .tint(Theme.brand)
+                        if let twin = app.twinRetry {
+                            Button(twin.label) { twin.action() }
+                                .buttonStyle(.bordered)
+                        }
+                    }
                 }
             }
             .padding(40)

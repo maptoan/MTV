@@ -28,6 +28,7 @@ struct Category: Hashable, Identifiable {
 struct SiteCheck {
     let ms: Int
     let films: Int
+    var movedTo: String? = nil
 }
 
 /// movedTo: trang đã chuyển sang tên miền khác (theo chuyển hướng) → gốc mới.
@@ -42,6 +43,7 @@ struct FilmPage {
     var films: [Film]
     var nextUrl: String?
     var sections: [FilmSection] = []
+    var skippedHosts: [String] = []
 }
 
 struct Episode: Hashable, Identifiable {

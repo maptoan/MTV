@@ -174,16 +174,44 @@ struct SettingsView: View {
                 siteSection(proxy)
                 Section {
                     ForEach(sites, id: \.self) { s in
+                        let host = Site.hostOf(s) ?? s
+                        let restMs = resting[host]
                         Button {
                             base = s
                             Prefs.baseUrl = s
-                            url = Site.hostOf(s) ?? s
+                            url = host
                             serverLabel = Prefs.serverLabel(Site.hostOf(s))
                         } label: {
                             HStack {
-                                Text(Site.hostOf(s) ?? s).foregroundColor(Theme.text)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(host).foregroundColor(Theme.text)
+                                    if let ms = restMs {
+                                        let until = Date(timeIntervalSince1970: Double(ms) / 1000)
+                                        Text("Đang nghỉ tới \(until.formatted(date: .omitted, time: .shortened))")
+                                            .font(.caption)
+                                            .foregroundColor(.orange)
+                                    }
+                                }
                                 Spacer()
                                 if s == base { Image(systemName: "checkmark").foregroundColor(Theme.brand) }
+                            }
+                        }
+                        if restMs != nil, let twin = Site.twinOf(s) {
+                            let twinHost = Site.hostOf(twin) ?? twin
+                            if !Feed.resting(twinHost) {
+                                Button {
+                                    Prefs.baseUrl = twin
+                                    base = twin
+                                    sites = Prefs.sites
+                                    url = twinHost
+                                    serverLabel = Prefs.serverLabel(Site.hostOf(twin))
+                                    siteStatus = "Đã chuyển sang \(twinHost)"
+                                    app.showToast("Đã chuyển sang \(twinHost)")
+                                } label: {
+                                    Label("Gợi ý bản song sinh: Thử \(twinHost) →", systemImage: "arrow.triangle.swap")
+                                        .font(.callout)
+                                        .foregroundColor(Theme.brand)
+                                }
                             }
                         }
                     }
@@ -447,16 +475,42 @@ struct SettingsView: View {
             siteStatus = "Link không hợp lệ."
             return
         }
-        siteStatus = "Đang kiểm tra \(Site.hostOf(b) ?? b)…"
+        let host = Site.hostOf(b) ?? b
+        siteStatus = "Đang kiểm tra \(host)…"
         Task {
             do {
                 let home = try await Site.home(b)
                 let count = home.sections.reduce(0) { $0 + $1.films.count }
-                let moved = home.movedTo.map { "\nTrang chuyển hướng sang \(Site.hostOf($0) ?? $0)." } ?? ""
-                siteStatus = count > 0
-                    ? "✓ Kết nối được — đọc được \(count) phim, \(home.categories.count) thể loại.\(moved)"
-                    : "Kết nối được nhưng không đọc được danh sách phim (trang khác giao diện?). Vẫn có thể dùng mục «Duyệt web».\(moved)"
+                if count > 0 {
+                    Feed.healthy(host)
+                    resting = Feed.restingHosts()
+                    if let moved = home.movedTo {
+                        Prefs.replaceSite(b, with: moved)
+                        sites = Prefs.sites
+                        if base == b {
+                            base = moved
+                            url = Site.hostOf(moved) ?? moved
+                        }
+                        siteStatus = "✓ Kết nối được — đọc được \(count) phim, \(home.categories.count) thể loại.\nĐã tự cập nhật sang \(Site.hostOf(moved) ?? moved)."
+                    } else {
+                        siteStatus = "✓ Kết nối được — đọc được \(count) phim, \(home.categories.count) thể loại."
+                    }
+                } else {
+                    let movedNote = home.movedTo.map { "\nTrang chuyển hướng sang \(Site.hostOf($0) ?? $0)." } ?? ""
+                    siteStatus = "Kết nối được nhưng không đọc được danh sách phim (trang khác giao diện?). Vẫn có thể dùng mục «Duyệt web».\(movedNote)"
+                    if let moved = home.movedTo {
+                        app.confirmReplaceSite(old: b, new: moved) {
+                            sites = Prefs.sites
+                            if base == b {
+                                base = moved
+                                url = Site.hostOf(moved) ?? moved
+                            }
+                        }
+                    }
+                }
             } catch {
+                Feed.failed(host)
+                resting = Feed.restingHosts()
                 siteStatus = "✗ Không kết nối được: \(friendly(error))"
             }
         }

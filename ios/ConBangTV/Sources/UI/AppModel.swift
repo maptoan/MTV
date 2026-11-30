@@ -132,11 +132,14 @@ final class AppModel: ObservableObject {
     private var loadedBase: String?
     private var homeToken = -1
     private var filters: (base: String, genres: [Category], countries: [Category])?
+    @Published private(set) var retryTitle: String?
+    @Published private(set) var twinRetry: (label: String, action: () -> Void)?
     private var retry: (() -> Void)?
     private var toastTask: Task<Void, Never>?
     private var updateBusy = false
-    /// Cửa sổ riêng của hộp thoại «Có bản mới» (askUpdate).
+    /// Cửa sổ riêng của hộp thoại «Có bản mới» (askUpdate) và xác nhận đổi link.
     private var updateWindow: UIWindow?
+    private var alertWindow: UIWindow?
     private var started = false
 
     static let headCount = 6
@@ -506,6 +509,8 @@ final class AppModel: ObservableObject {
         }
         homeNote = ""
         autoFresh = []
+        retryTitle = nil
+        twinRetry = nil
         token += 1
         let t = token
         let base = Prefs.baseUrl
@@ -517,10 +522,15 @@ final class AppModel: ObservableObject {
             do {
                 let home = try await Site.home(base)
                 guard t == token else { return }
+                let totalFilms = home.sections.reduce(0) { $0 + $1.films.count }
                 if let moved = home.movedTo {
-                    Prefs.replaceSite(base, with: moved)
-                    showSiteLabel()
-                    showToast("Trang đã chuyển sang \(Site.hostOf(moved) ?? moved) — đã tự cập nhật link.")
+                    if totalFilms > 0 {
+                        Prefs.replaceSite(base, with: moved)
+                        showSiteLabel()
+                        showToast("Trang đã chuyển sang \(Site.hostOf(moved) ?? moved) — đã tự cập nhật link.")
+                    } else {
+                        confirmReplaceSite(old: base, new: moved)
+                    }
                 }
                 loadedBase = Prefs.baseUrl
                 if !home.categories.isEmpty && home.categories != categories {
@@ -541,6 +551,17 @@ final class AppModel: ObservableObject {
             } catch {
                 guard t == token else { return }
                 loadedBase = base
+                if let twin = Site.twinOf(base) {
+                    let twinHost = Site.hostOf(twin) ?? twin
+                    if !Feed.resting(twinHost) {
+                        twinRetry = (label: "Thử bản song sinh (\(twinHost))", action: { [weak self] in
+                            Prefs.baseUrl = twin
+                            self?.showSiteLabel()
+                            self?.showToast("Đã chuyển sang \(twinHost)")
+                            self?.showHome()
+                        })
+                    }
+                }
                 status = .message("Không tải được trang chủ.\n\(friendly(error))", retry: true)
             }
         }
@@ -600,15 +621,21 @@ final class AppModel: ObservableObject {
         feedSnap = snap
         autoFresh = snap.fresh
         homeNote = kidsNote(snap.note)
+        let body = feedSections(snap)
         if let m = snap.movedTo, m.old == Prefs.baseUrl {
-            Prefs.replaceSite(m.old, with: m.new)
-            loadedBase = Prefs.baseUrl
-            showSiteLabel()
-            showToast("Trang đã chuyển sang \(Site.hostOf(m.new) ?? m.new) — đã tự cập nhật link.")
+            if !body.isEmpty {
+                Prefs.replaceSite(m.old, with: m.new)
+                loadedBase = Prefs.baseUrl
+                showSiteLabel()
+                showToast("Trang đã chuyển sang \(Site.hostOf(m.new) ?? m.new) — đã tự cập nhật link.")
+            } else {
+                confirmReplaceSite(old: m.old, new: m.new) { [weak self] in
+                    self?.loadedBase = Prefs.baseUrl
+                }
+            }
         }
         if let c = snap.categories, !c.isEmpty, c != categories { categories = c }
         rebuildMenu()
-        let body = feedSections(snap)
         let head = headSections()
         guard !(body.isEmpty && head.isEmpty) else { return false }
         status = .none
@@ -954,6 +981,7 @@ final class AppModel: ObservableObject {
         let token: Int
         let query: String
         var queue: [String]
+        var skipped: [String] = []
         var running: [String] = []
         var empty: [String] = []
         var failed: [String] = []
@@ -968,8 +996,8 @@ final class AppModel: ObservableObject {
     private static let searchAtOnce = 3
     private static let searchTimeout = 12.0
 
-    /// Tìm trên mọi trang trong danh sách, cùng lúc tối đa 3 trang: kết quả trang nào về trước hiện trước (không chờ trang
-    /// chậm / không vào được), dòng cuối ghi trang đang tìm / không có phim / không trả lời.
+    /// Tìm trên mọi trang trong danh sách, cùng lúc tối đa 3 trang: bỏ qua nguồn đang nghỉ; kết quả trang nào về trước hiện
+    /// trước (không chờ trang chậm / không vào được), dòng cuối ghi trang đang tìm / không có phim / không trả lời / đã bỏ qua.
     func doSearch() {
         let q = searchText.trimmed
         guard !q.isEmpty else { return }
@@ -977,11 +1005,33 @@ final class AppModel: ObservableObject {
         token += 1
         nextUrl = nil
         sections = []
+        retryTitle = nil
+        twinRetry = nil
         searchTasks.forEach { $0.cancel() }
         searchTasks = []
-        let sites = ([Prefs.baseUrl] + Prefs.sites).distinct { $0 }
-        searchRun = SearchRun(token: token, query: q, queue: sites)
-        status = .loading("Đang tìm «\(q)» trên \(sites.count) trang…")
+        let allSites = ([Prefs.baseUrl] + Prefs.sites).distinct { $0 }
+        var activeSites: [String] = []
+        var skippedHosts: [String] = []
+        for base in allSites {
+            let host = Site.hostOf(base) ?? base
+            if Feed.resting(host) {
+                skippedHosts.append(host)
+            } else {
+                activeSites.append(base)
+            }
+        }
+        if activeSites.isEmpty {
+            searchRun = nil
+            retryTitle = "Thử lại ngay"
+            retry = { [weak self] in
+                Feed.clearRest()
+                self?.doSearch()
+            }
+            status = .message("Tất cả nguồn đang nghỉ (\(skippedHosts.joined(separator: ", "))).", retry: true)
+            return
+        }
+        searchRun = SearchRun(token: token, query: q, queue: activeSites, skipped: skippedHosts)
+        status = .loading("Đang tìm «\(q)» trên \(activeSites.count) trang…")
         retry = { [weak self] in self?.doSearch() }
         startSearches()
     }
@@ -1004,6 +1054,10 @@ final class AppModel: ObservableObject {
                     r = .failure(error)
                 }
                 if Task.isCancelled { return }
+                switch r {
+                case .success: Feed.healthy(host)
+                case .failure: Feed.failed(host)
+                }
                 self?.siteSearched(t, host, r)
             })
         }
@@ -1034,6 +1088,7 @@ final class AppModel: ObservableObject {
         if !waiting.isEmpty { notes.append("Đang tìm: " + waiting.joined(separator: ", ") + "…") }
         if !run.empty.isEmpty { notes.append("Không có phim: " + run.empty.joined(separator: ", ")) }
         if !run.failed.isEmpty { notes.append("Không trả lời: " + run.failed.joined(separator: ", ")) }
+        if !run.skipped.isEmpty { notes.append("Đã bỏ qua (đang nghỉ): " + run.skipped.joined(separator: ", ")) }
         guard !run.found.isEmpty else {
             sections = []
             let text = notes.joined(separator: "\n")
@@ -1356,6 +1411,42 @@ final class AppModel: ObservableObject {
     /// màn chính không hiện trên iOS / iPadOS 15 khi đang mở bảng, và đóng bảng xong thì app văng (UIKit ném lỗi lúc SwiftUI cố
     /// hiện alert giữa chừng); UIAlertController mở thẳng trên bảng của SwiftUI thì bị SwiftUI đóng mất. Cửa sổ riêng thì
     /// SwiftUI không đụng tới.
+    /// Hỏi xác nhận khi trang chuyển hướng nhưng chưa đọc được phim (tránh trang chặn ghi đè link gốc).
+    func confirmReplaceSite(old: String, new: String, onDone: (() -> Void)? = nil) {
+        guard alertWindow == nil else { return }
+        guard let scene = CarScreen.mainScene else { return }
+        let main = scene.windows.first { $0.isKeyWindow } ?? scene.windows.first
+        let w = UIWindow(windowScene: scene)
+        w.windowLevel = .alert
+        w.backgroundColor = .clear
+        let host = UIViewController()
+        host.view.backgroundColor = .clear
+        w.rootViewController = host
+        w.isHidden = false
+        alertWindow = w
+        let close: () -> Void = { [weak self] in
+            self?.alertWindow?.isHidden = true
+            self?.alertWindow = nil
+            if main?.isKeyWindow == false { main?.makeKey() }
+        }
+        let oldHost = Site.hostOf(old) ?? old
+        let newHost = Site.hostOf(new) ?? new
+        let a = UIAlertController(
+            title: "Đổi sang tên miền mới?",
+            message: "\(oldHost) chuyển hướng sang \(newHost) nhưng chưa đọc được phim (có thể trang chặn hoặc đổi giao diện). Vẫn cập nhật link?",
+            preferredStyle: .alert
+        )
+        a.addAction(UIAlertAction(title: "Giữ link cũ", style: .cancel) { _ in close() })
+        a.addAction(UIAlertAction(title: "Đổi sang \(newHost)", style: .default) { [weak self] _ in
+            close()
+            Prefs.replaceSite(old, with: new)
+            self?.showSiteLabel()
+            self?.showToast("Đã cập nhật link sang \(newHost).")
+            onDone?()
+        })
+        DispatchQueue.main.async { host.present(a, animated: true) }
+    }
+
     private func askUpdate(_ rel: UpdateCheck.Release) {
         guard updateWindow == nil else { return }
         guard let scene = CarScreen.mainScene else { return } // đang chiếu lên màn xe: hỏi trên màn xe

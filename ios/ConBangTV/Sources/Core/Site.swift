@@ -77,15 +77,25 @@ enum Site {
 
     /// Thời gian tính phần tải qua mạng, không tính lúc đọc HTML.
     static func check(_ base: String) async throws -> SiteCheck {
+        let host = hostOf(base) ?? base
         let t0 = Date()
-        if ApiSite.isKnown(base) {
-            let films = try await ApiSite.list(ApiSite.newestUrl(base)).films.count
-            return SiteCheck(ms: Int(Date().timeIntervalSince(t0) * 1000), films: films)
+        do {
+            if ApiSite.isKnown(base) {
+                let films = try await ApiSite.list(ApiSite.newestUrl(base)).films.count
+                if films > 0 { Feed.healthy(host) }
+                return SiteCheck(ms: Int(Date().timeIntervalSince(t0) * 1000), films: films)
+            }
+            let r = try await Http.get(base + "/")
+            let ms = Int(Date().timeIntervalSince(t0) * 1000)
+            let moved = originOf(r.url).flatMap { hostOf($0) != hostOf(base) ? $0 : nil }
+            let doc = try parse(r.body, r.url)
+            let films = parseHome(doc).sections.reduce(0) { $0 + $1.films.count }
+            if films > 0 { Feed.healthy(host) }
+            return SiteCheck(ms: ms, films: films, movedTo: moved)
+        } catch {
+            Feed.failed(host)
+            throw error
         }
-        let r = try await Http.get(base + "/")
-        let ms = Int(Date().timeIntervalSince(t0) * 1000)
-        let doc = try parse(r.body, r.url)
-        return SiteCheck(ms: ms, films: parseHome(doc).sections.reduce(0) { $0 + $1.films.count })
     }
 
     /// Tập (theo định danh) các phần tử khớp bộ chọn — thay cho Element.is / closest của jsoup.
@@ -346,12 +356,25 @@ enum Site {
         return try await list(NextSite.searchUrl(base, query))
     }
 
-    /// Tìm cùng lúc trên mọi trang trong danh sách: mỗi trang một nhóm, trang đang dùng đứng đầu; lỗi / quá 20 giây thì bỏ.
+    /// Tìm cùng lúc trên mọi trang trong danh sách: mỗi trang một nhóm, trang đang dùng đứng đầu; bỏ qua nguồn đang nghỉ; lỗi / quá 20 giây thì bỏ.
     static func searchAll(_ query: String) async throws -> FilmPage {
-        let sites = ([Prefs.baseUrl] + Prefs.sites).distinct { $0 }
-        var results = [Result<FilmPage, Error>?](repeating: nil, count: sites.count)
+        let allSites = ([Prefs.baseUrl] + Prefs.sites).distinct { $0 }
+        var skippedHosts: [String] = []
+        var activeSites: [String] = []
+        for base in allSites {
+            let host = hostOf(base) ?? base
+            if Feed.resting(host) {
+                skippedHosts.append(host)
+            } else {
+                activeSites.append(base)
+            }
+        }
+        if activeSites.isEmpty {
+            return FilmPage(films: [], nextUrl: nil, sections: [], skippedHosts: skippedHosts)
+        }
+        var results = [Result<FilmPage, Error>?](repeating: nil, count: activeSites.count)
         await withTaskGroup(of: (Int, Result<FilmPage, Error>).self) { group in
-            for (i, base) in sites.enumerated() {
+            for (i, base) in activeSites.enumerated() {
                 group.addTask {
                     do { return (i, .success(try await withTimeout(20) { try await search(query, base: base) })) }
                     catch { return (i, .failure(error)) }
@@ -362,17 +385,20 @@ enum Site {
         var firstError: Error?
         var sections: [FilmSection] = []
         for (i, r) in results.enumerated() {
+            let host = hostOf(activeSites[i]) ?? activeSites[i]
             switch r {
             case .success(let page):
+                Feed.healthy(host)
                 let films = (page.films + page.sections.flatMap { $0.films }).distinct { $0.url }
-                if !films.isEmpty { sections.append(FilmSection(title: "\(hostOf(sites[i]) ?? sites[i]) — \(films.count) phim", films: films)) }
+                if !films.isEmpty { sections.append(FilmSection(title: "\(host) — \(films.count) phim", films: films)) }
             case .failure(let e):
+                Feed.failed(host)
                 if firstError == nil { firstError = e }
             case .none: break
             }
         }
-        if let e = firstError, results.allSatisfy({ if case .failure? = $0 { return true } else { return false } }) { throw e }
-        return FilmPage(films: [], nextUrl: nil, sections: sections)
+        if skippedHosts.isEmpty, let e = firstError, results.allSatisfy({ if case .failure? = $0 { return true } else { return false } }) { throw e }
+        return FilmPage(films: [], nextUrl: nil, sections: sections, skippedHosts: skippedHosts)
     }
 
     // MARK: - Chi tiết phim
@@ -584,5 +610,22 @@ enum Site {
     static func originOf(_ url: String) -> String? {
         guard let u = URL(string: url), let scheme = u.scheme, let host = u.host else { return nil }
         return "\(scheme)://\(host)" + (u.port.map { ":\($0)" } ?? "")
+    }
+
+    /// Cặp bản song sinh đã kiểm chứng (2 chiều). Không tự suy đoán cặp khác.
+    static let siteTwins: [(String, String)] = [
+        ("hoathinh3d.pw", "hoathinh3d.ee"),
+        ("hoathinh3d.ee", "hoathinh3d.pw"),
+    ]
+
+    /// Trả về URL bản song sinh nếu `urlOrHost` nằm trong `siteTwins`.
+    static func twinOf(_ urlOrHost: String) -> String? {
+        let h = hostOf(urlOrHost) ?? urlOrHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            .replacingOccurrences(of: "www.", with: "", options: .anchored)
+        guard let twin = siteTwins.first(where: { $0.0 == h })?.1 else { return nil }
+        if let u = URL(string: urlOrHost), let scheme = u.scheme {
+            return "\(scheme)://\(twin)" + (u.port.map { ":\($0)" } ?? "")
+        }
+        return "https://\(twin)"
     }
 }

@@ -142,4 +142,12 @@ final class SiteTests: XCTestCase {
         let rules = try JSONSerialization.jsonObject(with: Data(AdBlock.ruleListJSON.utf8)) as? [[String: Any]]
         XCTAssertEqual(rules?.count, AdBlock.hosts.count)
     }
+
+    func testSiteTwinsParity() {
+        XCTAssertEqual(Site.siteTwins.count, 2)
+        XCTAssertEqual(Site.twinOf("https://hoathinh3d.pw"), "https://hoathinh3d.ee")
+        XCTAssertEqual(Site.twinOf("https://hoathinh3d.ee"), "https://hoathinh3d.pw")
+        XCTAssertEqual(Site.twinOf("hoathinh3d.pw"), "https://hoathinh3d.ee")
+        XCTAssertNil(Site.twinOf("https://phim.nguonc.com"))
+    }
 }

@@ -450,7 +450,7 @@ enum Feed {
         return health().compactMapValues { o in restUntil(o) > now ? restUntil(o) : nil }
     }
 
-    private static func healthy(_ host: String) {
+    static func healthy(_ host: String) {
         healthLock.lock(); defer { healthLock.unlock() }
         var h = health()
         guard h[host] != nil else { return }
@@ -458,7 +458,7 @@ enum Feed {
         saveHealth(h)
     }
 
-    private static func failed(_ host: String) {
+    static func failed(_ host: String) {
         healthLock.lock(); defer { healthLock.unlock() }
         var h = health()
         var o = h[host] ?? [:]
