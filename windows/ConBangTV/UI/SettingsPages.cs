@@ -9,6 +9,7 @@ namespace ConBangTV.UI;
 public sealed class SitesPage : Page
 {
     private readonly Dictionary<string, string> _checks = new();
+    private readonly HashSet<string> _failedChecks = new();
     // Nhiều dòng: dán một lần nhiều trang, mỗi dòng một trang (Enter xuống dòng, Ctrl+Enter = «Thêm»)
     private readonly TextBox _add = new()
     {
@@ -41,6 +42,7 @@ public sealed class SitesPage : Page
         Body.Children.Add(Ui.Dim("Trang đang dùng có màu xanh. Trang chậm / không vào được (nhà mạng chặn, đổi tên miền): bấm «Đo» rồi chọn trang khác.",
             14, new Thickness(0, 0, 0, 16)));
         var cur = Prefs.BaseUrl;
+        var resting = Feed.RestingHosts();
         foreach (var s in Prefs.Sites)
         {
             var row = new WrapPanel { Margin = new Thickness(0, 0, 0, 2) };
@@ -54,14 +56,39 @@ public sealed class SitesPage : Page
                 Main.RebuildMenu();
                 Build();
             }));
+            if (resting.TryGetValue(host, out var until))
+            {
+                var untilText = DateTimeOffset.FromUnixTimeMilliseconds(until).ToLocalTime().ToString("HH:mm");
+                var restLbl = Ui.Dim($"Đang nghỉ tới {untilText}", 14);
+                restLbl.VerticalAlignment = VerticalAlignment.Center;
+                restLbl.Margin = new Thickness(6, 0, 0, 10);
+                row.Children.Add(restLbl);
+            }
             if (_checks.TryGetValue(s, out var r))
             {
-                var t = Ui.Dim(r, 14);
-                t.VerticalAlignment = VerticalAlignment.Center;
-                t.Margin = new Thickness(6, 0, 0, 10);
-                row.Children.Add(t);
+                var lbl = Ui.Dim(r, 14);
+                lbl.VerticalAlignment = VerticalAlignment.Center;
+                lbl.Margin = new Thickness(6, 0, 0, 10);
+                row.Children.Add(lbl);
             }
             Body.Children.Add(row);
+            if ((resting.ContainsKey(host) || _failedChecks.Contains(s)) && Site.TwinOf(s) is { } twinUrl)
+            {
+                var twinHost = Site.HostOf(twinUrl) ?? twinUrl;
+                if (!resting.ContainsKey(twinHost))
+                {
+                    var sub = new WrapPanel { Margin = new Thickness(18, 0, 0, 6) };
+                    sub.Children.Add(Ui.Pill($"→ Thử bản song sinh ({twinHost})", () =>
+                    {
+                        Prefs.BaseUrl = twinUrl;
+                        Main.SetCategories(new());
+                        Main.RebuildMenu();
+                        Main.Toast($"Đã chuyển sang {twinHost}");
+                        Build();
+                    }));
+                    Body.Children.Add(sub);
+                }
+            }
         }
         Body.Children.Add(Ui.Row(Ui.Pill("Đo tất cả", () => _ = CheckAll())));
 
@@ -130,15 +157,46 @@ public sealed class SitesPage : Page
         try
         {
             var r = await Util.WithTimeout(25, () => Site.Check(s));
-            _checks[s] = r.Films > 0 ? $"{r.Ms} ms · {r.Films} phim" : $"{r.Ms} ms · không thấy phim (bị chặn / đổi giao diện?)";
+            _failedChecks.Remove(s);
+            var key = s;
+            if (r.MovedTo is { } moved && Prefs.NormalizeUrl(moved) is { } m && m != s)
+            {
+                if (r.Films > 0)
+                {
+                    Prefs.ReplaceSite(s, m);
+                    Main.RebuildMenu();
+                    Main.Toast($"Trang đã chuyển sang {Site.HostOf(m)} — app đã đổi theo.");
+                    _checks.Remove(s);
+                    key = m;
+                }
+                else
+                {
+                    _ = ConfirmReplaceMoved(s, m, Site.HostOf(s) ?? s, Site.HostOf(m) ?? m);
+                }
+            }
+            _checks[key] = r.Films > 0 ? $"{r.Ms} ms · {r.Films} phim" : $"{r.Ms} ms · không thấy phim (bị chặn / đổi giao diện?)";
         }
         catch (Exception e)
         {
+            _failedChecks.Add(s);
             _checks[s] = "lỗi: " + Util.Friendly(e);
         }
         var focusedText = (System.Windows.Input.Keyboard.FocusedElement as Button)?.Content as string;
         Build();
         if (focusedText != null) Refocus(focusedText);
+    }
+
+    private async Task ConfirmReplaceMoved(string oldUrl, string newUrl, string oldHost, string newHost)
+    {
+        if (await Main.Confirm($"Đổi {oldHost} sang {newHost}?",
+            "Trang đích không đọc được phim nào (có thể là trang cảnh báo/chặn).",
+            "Đổi sang tên miền mới", "Giữ nguyên"))
+        {
+            Prefs.ReplaceSite(oldUrl, newUrl);
+            Main.RebuildMenu();
+            Main.Toast($"Đã đổi sang {newHost}.");
+            Build();
+        }
     }
 
     private void Refocus(string text)

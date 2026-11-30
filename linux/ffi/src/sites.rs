@@ -38,6 +38,7 @@ pub fn sync(m: &str, a: &Value) -> Option<Res> {
         "site.displayName" => ok(site::display_name(&s(a, "host"))),
         "site.tag" => ok(site::tag(&s(a, "host"), &de::<Vec<String>>(a, "sites").unwrap_or_default())),
         "site.menu" => ok(site::menu(&s(a, "baseUrl"))),
+        "site.twinOf" => ok(site::twin_of(&s(a, "urlOrHost"))),
         "api.isKnown" => ok(api_site::is_known(&s(a, "url"))),
         "api.filters" => {
             let (g, c) = api_site::filters(&s(a, "baseUrl"));
@@ -58,6 +59,14 @@ pub fn sync(m: &str, a: &Value) -> Option<Res> {
         "feed.restingHosts" => ok(feed::resting_hosts()),
         "feed.clearRest" => {
             feed::clear_rest();
+            Ok(Value::Null)
+        }
+        "feed.markHealthy" => {
+            feed::mark_healthy(&s(a, "host"));
+            Ok(Value::Null)
+        }
+        "feed.markFailed" => {
+            feed::mark_failed(&s(a, "host"));
             Ok(Value::Null)
         }
         "ad.filters" => ok(ad_block::filters()),
@@ -87,6 +96,11 @@ pub async fn call(m: &str, a: &Value) -> Option<Res> {
         "site.list" => site::list(&s(a, "url")).await.map_err(err).and_then(ok),
         "site.search" => site::search(&s(a, "query"), opt_s(a, "baseUrl").as_deref()).await.map_err(err).and_then(ok),
         "site.searchAll" => site::search_all(&s(a, "query")).await.map_err(err).and_then(ok),
+        "site.searchAllOutcomes" => {
+            let (res, outcomes) = site::search_all_outcomes(&s(a, "query")).await;
+            let outcomes: Vec<Value> = outcomes.into_iter().map(|(host, ok)| json!({ "host": host, "ok": ok })).collect();
+            res.map_err(err).map(|page| json!({ "page": page, "outcomes": outcomes }))
+        }
         "site.videoOf" => {
             let src: EpisodeSource = match de(a, "src") {
                 Ok(x) => x,

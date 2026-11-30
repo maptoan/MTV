@@ -67,6 +67,27 @@ public sealed class HomePage : Page
         Build();
     }
 
+    protected override void ShowError(string message)
+    {
+        base.ShowError(message);
+        if (_mix) return;
+        var baseHost = Site.HostOf(_base);
+        if (baseHost == null) return;
+        var resting = Feed.RestingHosts();
+        if (!resting.ContainsKey(baseHost)) return;
+        if (Site.TwinOf(_base) is not { } twinUrl) return;
+        var twinHost = Site.HostOf(twinUrl) ?? twinUrl;
+        if (resting.ContainsKey(twinHost)) return;
+        Body.Children.Add(Ui.Row(Ui.Pill($"→ Thử bản song sinh ({twinHost})", () =>
+        {
+            Prefs.BaseUrl = twinUrl;
+            Main.SetCategories(new());
+            Main.RebuildMenu();
+            Main.Toast($"Đã chuyển sang {twinHost}");
+            _ = Start();
+        })));
+    }
+
     // ---- Kiểu tổng hợp ----
 
     private async Task LoadMix()
@@ -700,31 +721,83 @@ public sealed class SearchPage : Page
 
     public override FrameworkElement? FirstTarget() => _box;
 
+    private static List<string> AllSearchHosts()
+    {
+        var hosts = new List<string> { Site.HostOf(Prefs.BaseUrl) ?? Prefs.BaseUrl };
+        foreach (var s in Prefs.Sites)
+        {
+            var h = Site.HostOf(s) ?? s;
+            if (!hosts.Contains(h)) hosts.Add(h);
+        }
+        return hosts;
+    }
+
     private async Task Search()
     {
         var q = _box.Text.Trim();
         if (q.Length == 0) return;
         _lastQuery = q;
         var t = ++_token;
+        var all = _allSites;
         _results.Children.Clear();
-        _results.Children.Add(Ui.Dim(_allSites ? $"Đang tìm «{q}» trên {Prefs.Sites.Count} trang…" : $"Đang tìm «{q}»…", 16));
+        _results.Children.Add(Ui.Dim(all ? $"Đang tìm «{q}» trên {Prefs.Sites.Count} trang…" : $"Đang tìm «{q}»…", 16));
         try
         {
-            var page = _allSites ? await Site.SearchAll(q) : await Site.Search(q);
-            if (t != _token) return;
+            FilmPage page;
+            if (all)
+            {
+                var res = await Site.SearchAllOutcomes(q);
+                if (t != _token) return;
+                Site.ApplySearchHealth(res.Outcomes);
+                page = res.Page;
+            }
+            else
+            {
+                page = await Site.Search(q);
+                if (t != _token) return;
+                if (Site.HostOf(Prefs.BaseUrl) is { } h) Feed.MarkHealthy(h);
+            }
             _results.Children.Clear();
+            var skipped = page.SkippedHosts;
             var sections = page.Sections.Count > 0 ? page.Sections : new List<FilmSection> { new("Kết quả", page.Films) };
             sections = sections.Where(s => s.Films.Count > 0).ToList();
-            if (sections.Count == 0)
+            var allResting = all && skipped.Count > 0 && AllSearchHosts().All(h => skipped.Contains(h));
+            if (allResting)
             {
-                _results.Children.Add(Ui.Dim($"Không tìm thấy phim nào cho «{q}».", 16));
-                return;
+                var row = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
+                var lbl = Ui.Dim("Tất cả nguồn đang nghỉ.", 16);
+                lbl.VerticalAlignment = VerticalAlignment.Center;
+                lbl.Margin = new Thickness(0, 0, 12, 0);
+                row.Children.Add(lbl);
+                row.Children.Add(Ui.Pill("↻  Thử lại ngay", () =>
+                {
+                    Feed.ClearRest();
+                    _ = Search();
+                }));
+                _results.Children.Add(row);
+            }
+            else
+            {
+                if (skipped.Count > 0)
+                {
+                    var resting = Feed.RestingHosts();
+                    var names = skipped.Select(h => resting.TryGetValue(h, out var until)
+                        ? $"{h} (tới {DateTimeOffset.FromUnixTimeMilliseconds(until).ToLocalTime():HH:mm})"
+                        : h);
+                    _results.Children.Add(Ui.Dim("Đã bỏ qua (đang nghỉ): " + string.Join(", ", names), 14, new Thickness(0, 0, 0, 12)));
+                }
+                if (sections.Count == 0)
+                {
+                    _results.Children.Add(Ui.Dim($"Không tìm thấy phim nào cho «{q}».", 16));
+                    return;
+                }
             }
             foreach (var s in sections) _results.Children.Add(Ui.Section(s.Title, s.Films.Select(f => (UIElement)FilmCard(f))));
         }
         catch (Exception e)
         {
             if (t != _token) return;
+            if (!all && Site.HostOf(Prefs.BaseUrl) is { } h) Feed.MarkFailed(h);
             _results.Children.Clear();
             _results.Children.Add(Ui.Dim("Lỗi: " + Util.Friendly(e), 16));
         }

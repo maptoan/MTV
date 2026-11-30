@@ -10,7 +10,7 @@ public sealed record FilmSection(string Title, List<Film> Films);
 public sealed record Category(string Title, string Url);
 
 /// Đo nhanh một trang: thời gian tải trang chủ (ms) và số phim đọc được (0 = có thể là trang chặn của nhà mạng).
-public sealed record SiteCheck(int Ms, int Films);
+public sealed record SiteCheck(int Ms, int Films, string? MovedTo = null);
 
 /// MovedTo: trang đã chuyển sang tên miền khác (theo chuyển hướng) → gốc mới.
 public sealed class Home
@@ -26,6 +26,7 @@ public sealed class FilmPage
     public List<Film> Films = new();
     public string? NextUrl;
     public List<FilmSection> Sections = new();
+    public List<string> SkippedHosts = new();
 }
 
 public sealed record Episode(string Title, string Url);

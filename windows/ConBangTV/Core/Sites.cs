@@ -51,8 +51,26 @@ public static class Site
 
     public static Task<FilmPage> Search(string query, string? baseUrl = null) => Native.Call<FilmPage>("site.search", new { query, baseUrl });
 
+    public sealed record SearchOutcome(string Host, bool Ok);
+
+    public sealed record SearchAllResult(FilmPage Page, List<SearchOutcome> Outcomes);
+
     /// Tìm trên mọi trang trong danh sách.
     public static Task<FilmPage> SearchAll(string query) => Native.Call<FilmPage>("site.searchAll", new { query });
+
+    /// Tìm trên mọi trang trong danh sách, trả kèm kết quả sức khỏe từng nguồn để chỉ áp khi lượt tìm còn hiện hành.
+    public static Task<SearchAllResult> SearchAllOutcomes(string query) => Native.Call<SearchAllResult>("site.searchAllOutcomes", new { query });
+
+    public static void ApplySearchHealth(IEnumerable<SearchOutcome> outcomes)
+    {
+        foreach (var o in outcomes)
+        {
+            if (o.Ok) Feed.MarkHealthy(o.Host);
+            else Feed.MarkFailed(o.Host);
+        }
+    }
+
+    public static string? TwinOf(string urlOrHost) => Native.Sync<string?>("site.twinOf", new { urlOrHost });
 
     public static Task<FilmDetail> Detail(string url) => Native.Call<FilmDetail>("site.detail", new { url });
 
@@ -187,6 +205,10 @@ public static class Feed
     public static Dictionary<string, long> RestingHosts() => Native.Sync<Dictionary<string, long>>("feed.restingHosts");
 
     public static void ClearRest() => Native.SyncVoid("feed.clearRest");
+
+    public static void MarkHealthy(string host) => Native.SyncVoid("feed.markHealthy", new { host });
+
+    public static void MarkFailed(string host) => Native.SyncVoid("feed.markFailed", new { host });
 }
 
 /// Tên miền quảng cáo / theo dõi bị chặn trong trình phát (WebView2) — cùng danh sách với cổng nội bộ của lõi.
