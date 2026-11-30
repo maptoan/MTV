@@ -875,8 +875,7 @@ class MainActivity : BaseActivity() {
                 loadedBase = base
                 val host = Site.hostOf(base) ?: base
                 Feed.failed(host)
-                status.message("Không tải được trang chủ.
-${it.friendly()}", ::showHome)
+                status.message("Không tải được trang chủ.\n${it.friendly()}", ::showHome)
                 val twin = Site.twinOf(base)?.takeIf { tw ->
                     Feed.resting(host) && !Feed.resting(Site.hostOf(tw) ?: tw)
                 }
@@ -895,7 +894,6 @@ ${it.friendly()}", ::showHome)
                 }
             }
         }
-    }
     }
 
     /** Một lượt tải trang chủ tổng hợp: t = token; shown = đã hiện gì đó (trang lần trước / bản lưu); fresh = đã có bản mới. */
@@ -1006,7 +1004,6 @@ ${it.friendly()}", ::showHome)
                 showSiteLabel()
                 toast("Trang đã chuyển sang ${Site.hostOf(new)} — đã tự cập nhật link.")
             }
-        }
         }
         snap.categories?.let {
             if (it.isNotEmpty() && it != categories) {
@@ -1478,14 +1475,11 @@ ${it.friendly()}", ::showHome)
         val before = run.rows.size
         run.rows += added
         if (run.rows.isEmpty()) {
-            val text = notes.joinToString("
-")
+            val text = notes.joinToString("\n")
             when {
-                waiting.isNotEmpty() -> status.loading("Đang tìm «${run.query}»…
-$text")
+                waiting.isNotEmpty() -> status.loading("Đang tìm «${run.query}»…\n$text")
                 run.skippedHosts.isNotEmpty() && run.empty.isEmpty() && run.failed.isEmpty() -> {
-                    status.message("Tất cả nguồn đang nghỉ.
-$text") {
+                    status.message("Tất cả nguồn đang nghỉ.\n$text") {
                         Feed.clearRest()
                         doSearch()
                     }
@@ -1493,13 +1487,11 @@ $text") {
                 }
                 run.empty.isEmpty() -> {
                     resetStatusExtras()
-                    status.message("Không tìm được — các trang không trả lời.
-$text", ::doSearch)
+                    status.message("Không tìm được — các trang không trả lời.\n$text", ::doSearch)
                 }
                 else -> {
                     resetStatusExtras()
-                    status.message("Không tìm thấy phim nào tên «${run.query}».
-$text")
+                    status.message("Không tìm thấy phim nào tên «${run.query}».\n$text")
                 }
             }
             return
@@ -1508,7 +1500,6 @@ $text")
         resetStatusExtras()
         if (before == 0) gridAdapter.submit(run.rows + listOfNotNull(note), focusFirst = true)
         else gridAdapter.replaceTail(before, added + listOfNotNull(note))
-    }
     }
 
     /**

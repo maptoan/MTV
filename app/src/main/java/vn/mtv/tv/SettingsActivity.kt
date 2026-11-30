@@ -808,8 +808,7 @@ class SettingsActivity : BaseActivity() {
             r.onSuccess { home ->
                 val count = home.sections.sumOf { it.films.size }
                 val movedTo = home.movedTo
-                val moved = movedTo?.let { "
-Trang chuyển hướng sang ${Site.hostOf(it)}." } ?: ""
+                val moved = movedTo?.let { "\nTrang chuyển hướng sang ${Site.hostOf(it)}." } ?: ""
                 if (count > 0) {
                     Feed.healthy(host)
                     result.setTextColor(colorOf(R.color.brand))
