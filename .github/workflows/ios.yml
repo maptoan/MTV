@@ -323,7 +323,7 @@ jobs:
 
             # ĐK-I1-03: cấu trúc zip
             ZIP_LIST=$(unzip -Z1 "$IPA_PATH")
-            if echo "$ZIP_LIST" | grep -qv '^Payload/ConBangTV\.app/'; then
+            if echo "$ZIP_LIST" | grep -v '^Payload/$' | grep -qv '^Payload/ConBangTV\.app/'; then
               echo "::error::ĐK-I1-03: Có mục trong IPA không nằm dưới Payload/ConBangTV.app/."
               exit 1
             fi
