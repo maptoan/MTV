@@ -555,9 +555,7 @@ pub async fn load(reqs: Vec<Req>) -> Vec<LoadResult> {
         let fo = failed_once.clone();
         tokio::spawn(async move {
             job.lock().unwrap().started_at = now_ms();
-            // Bản thử: tệp <thư mục dữ liệu>/feed_fail_<tên miền> (hoặc feed_fail_all) → nguồn đó giả lỗi
-            let fake_fail = std::env::var_os("CONBANG_DEBUG").is_some()
-                && (crate::prefs::data_dir().join(format!("feed_fail_{}", r.host)).exists() || crate::prefs::data_dir().join("feed_fail_all").exists());
+            let fake_fail = debug_fake_fail(&r.host);
             let res = if fake_fail {
                 tokio::time::sleep(std::time::Duration::from_millis(400)).await;
                 Err(Error::App("máy chủ trả lỗi 502 (giả lỗi — bản thử)".into()))
@@ -734,6 +732,39 @@ pub fn resting_hosts() -> HashMap<String, i64> {
     health().into_iter().map(|(k, v)| (k, num64(v.get("r")))).filter(|(_, r)| *r > now).collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostHealth {
+    pub fails: i64,
+    pub rest_until_ms: i64,
+    pub rest_count: i64,
+}
+
+pub fn host_status(host: &str) -> Option<HostHealth> {
+    let _g = HEALTH_LOCK.lock().unwrap();
+    let h = health();
+    let o = h.get(host)?.as_object()?;
+    Some(HostHealth {
+        fails: num64(o.get("f")),
+        rest_until_ms: num64(o.get("r")),
+        rest_count: num64(o.get("l")),
+    })
+}
+
+pub fn mark_healthy(host: &str) {
+    healthy(host);
+}
+
+pub fn mark_failed(host: &str) {
+    failed(host);
+}
+
+/// Bản thử: tệp <thư mục dữ liệu>/feed_fail_<tên miền> (hoặc feed_fail_all) → nguồn đó giả lỗi.
+pub(crate) fn debug_fake_fail(host: &str) -> bool {
+    std::env::var_os("CONBANG_DEBUG").is_some()
+        && (crate::prefs::data_dir().join(format!("feed_fail_{host}")).exists()
+            || crate::prefs::data_dir().join("feed_fail_all").exists())
+}
+
 fn healthy(host: &str) {
     let _g = HEALTH_LOCK.lock().unwrap();
     let mut h = health();
@@ -793,5 +824,33 @@ mod tests {
         assert_eq!(time(Some("2026-11-08T21:12:36+07:00")), time(Some("2026-11-08T14:12:36Z")));
         assert_eq!(time(Some("2026-11-08 21:12:36")), time(Some("2026-11-08T14:12:36Z")));
         assert_eq!(time(Some("2026-11-08T14:12:36Z")), 1_794_147_156_000);
+    }
+
+    #[test]
+    fn mark_failed_rests_after_three_and_mark_healthy_clears() {
+        let host = "unit-test-health.example";
+        mark_healthy(host);
+        assert!(!resting(host));
+
+        mark_failed(host);
+        assert!(!resting(host));
+        assert_eq!(host_status(host).map(|s| s.fails), Some(1));
+
+        mark_failed(host);
+        assert!(!resting(host));
+        assert_eq!(host_status(host).map(|s| s.fails), Some(2));
+
+        let before = now_ms();
+        mark_failed(host);
+        assert!(resting(host));
+        let st = host_status(host).unwrap();
+        assert_eq!(st.fails, 0);
+        assert_eq!(st.rest_count, 1);
+        assert!(st.rest_until_ms >= before + REST[0] - 1000);
+        assert!(resting_hosts().contains_key(host));
+
+        mark_healthy(host);
+        assert!(!resting(host));
+        assert!(!resting_hosts().contains_key(host));
     }
 }

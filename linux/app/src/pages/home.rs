@@ -219,11 +219,37 @@ impl Page for HomePage {
             }
             match r {
                 Ok(home) => {
+                    let films: usize = home.sections.iter().map(|s| s.films.len()).sum();
                     if let Some(m) = home.moved_to.as_deref().and_then(prefs::normalize_url) {
                         if m != base {
-                            prefs::replace_site(&base, &m);
-                            app().toast(&format!("Trang đã chuyển sang {} — app đã đổi theo.", cbtv::site::host_of(&m).unwrap_or_default()));
-                            *me.site.borrow_mut() = m;
+                            if films > 0 {
+                                prefs::replace_site(&base, &m);
+                                app().toast(&format!("Trang đã chuyển sang {} — app đã đổi theo.", cbtv::site::host_of(&m).unwrap_or_default()));
+                                *me.site.borrow_mut() = m;
+                            } else {
+                                let old_u = base.clone();
+                                let new_u = m;
+                                let m2 = me.clone();
+                                ui::local(async move {
+                                    let old_h = cbtv::site::host_of(&old_u).unwrap_or_else(|| old_u.clone());
+                                    let new_h = cbtv::site::host_of(&new_u).unwrap_or_else(|| new_u.clone());
+                                    if app()
+                                        .confirm(
+                                            &format!("Đổi {old_h} sang {new_h}?"),
+                                            "Trang đích không đọc được phim nào (có thể là trang cảnh báo/chặn).",
+                                            "Đổi sang tên miền mới",
+                                            "Giữ nguyên",
+                                        )
+                                        .await
+                                    {
+                                        prefs::replace_site(&old_u, &new_u);
+                                        *m2.site.borrow_mut() = new_u;
+                                        app().rebuild_menu();
+                                        app().toast(&format!("Đã đổi sang {new_h}."));
+                                        m2.start();
+                                    }
+                                });
+                            }
                         }
                     }
                     app().set_categories(home.categories.clone());
@@ -233,6 +259,22 @@ impl Page for HomePage {
                 Err(e) => {
                     let m2 = me.clone();
                     me.base.show_error(&cbtv::util::friendly(&e), Rc::new(move || m2.clone().start()));
+                    if let Some(twin_url) = cbtv::site::twin_of(&base) {
+                        let twin_host = cbtv::site::host_of(&twin_url).unwrap_or_else(|| twin_url.clone());
+                        if !cbtv::feed::resting(&twin_host) && cbtv::site::host_of(&base).is_some_and(|h| cbtv::feed::resting(&h)) {
+                            let m3 = me.clone();
+                            let tw = twin_url.clone();
+                            let th = twin_host.clone();
+                            me.base.add(&ui::row(&[ui::pill(&format!("→ Thử bản song sinh ({twin_host})"), move || {
+                                prefs::set_base_url(&tw);
+                                app().set_categories(Vec::new());
+                                app().rebuild_menu();
+                                app().toast(&format!("Đã chuyển sang {th}"));
+                                m3.clone().start();
+                            })
+                            .upcast()]));
+                        }
+                    }
                 }
             }
         });

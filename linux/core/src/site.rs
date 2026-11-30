@@ -127,17 +127,63 @@ pub fn is_app_shell(doc: &Doc) -> bool {
     }
 }
 
+pub const SITE_TWINS: &[(&str, &str)] = &[
+    ("hoathinh3d.pw", "hoathinh3d.ee"),
+    ("hoathinh3d.ee", "hoathinh3d.pw"),
+];
+
+/// Trả về URL gốc của bản song sinh (vd `https://hoathinh3d.ee`) nếu có trong `SITE_TWINS`.
+pub fn twin_of(url_or_host: &str) -> Option<String> {
+    let lower = url_or_host.trim().to_ascii_lowercase();
+    let h = host_of(url_or_host)
+        .unwrap_or_else(|| lower.strip_prefix("www.").unwrap_or(&lower).to_string());
+    SITE_TWINS.iter().find(|(src, _)| *src == h).map(|(_, dst)| format!("https://{dst}"))
+}
+
+fn apply_check_health(host: &str, ok: bool, films: usize) {
+    if !ok {
+        crate::feed::mark_failed(host);
+    } else if films > 0 {
+        crate::feed::mark_healthy(host);
+    }
+}
+
 /// Thời gian tính phần tải qua mạng, không tính lúc đọc HTML.
 pub async fn check(base_url: &str) -> Result<SiteCheck> {
     let t0 = now_ms();
-    if api_site::is_known(base_url) {
-        let n = api_site::list(&api_site::newest_url(base_url)).await?.films.len();
-        return Ok(SiteCheck { ms: now_ms() - t0, films: n });
+    let host = host_of(base_url).unwrap_or_else(|| base_url.to_string());
+    if crate::feed::debug_fake_fail(&host) {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        apply_check_health(&host, false, 0);
+        return Err(Error::App("máy chủ trả lỗi 502 (giả lỗi — bản thử)".into()));
     }
-    let r = http::get(&format!("{base_url}/"), &[]).await?;
-    let ms = now_ms() - t0;
-    let doc = Doc::parse(&r.body(), &r.url);
-    Ok(SiteCheck { ms, films: parse_home(&doc).sections.iter().map(|s| s.films.len()).sum() })
+    if api_site::is_known(base_url) {
+        return match api_site::list(&api_site::newest_url(base_url)).await {
+            Ok(page) => {
+                let n = page.films.len();
+                apply_check_health(&host, true, n);
+                Ok(SiteCheck { ms: now_ms() - t0, films: n, moved_to: None })
+            }
+            Err(e) => {
+                apply_check_health(&host, false, 0);
+                Err(e)
+            }
+        };
+    }
+    match http::get(&format!("{base_url}/"), &[]).await {
+        Ok(r) => {
+            let ms = now_ms() - t0;
+            let doc = Doc::parse(&r.body(), &r.url);
+            let moved_to = origin_of(&doc.location).filter(|o| host_of(o) != host_of(base_url));
+            let films = parse_home(&doc).sections.iter().map(|s| s.films.len()).sum();
+            apply_check_health(&host, true, films);
+            Ok(SiteCheck { ms, films, moved_to })
+        }
+        Err(e) => {
+            apply_check_health(&host, false, 0);
+            Err(e)
+        }
+    }
 }
 
 /// Phần tử có tổ tiên (không tính chính nó, trừ khi `include_self`) nằm trong tập.
@@ -333,7 +379,7 @@ pub mod halim_api {
                 }
             }
         }
-        FilmPage { films, next_url: next, sections: Vec::new() }
+        FilmPage { films, next_url: next, sections: Vec::new(), skipped_hosts: Vec::new() }
     }
 
     fn film_of(o: &Obj) -> Option<Film> {
@@ -456,7 +502,7 @@ pub fn parse_list(doc: &Doc, url: &str) -> FilmPage {
         None => parse_cards(&doc.root()),
     };
     let next = doc.q1(".pagination a.next[href], a.next.page-numbers[href], a[rel=next][href]").map(|a| a.abs("href"));
-    FilmPage { films, next_url: next.filter(|n| !n.is_empty() && n != url), sections: Vec::new() }
+    FilmPage { films, next_url: next.filter(|n| !n.is_empty() && n != url), sections: Vec::new(), skipped_hosts: Vec::new() }
 }
 
 static AJAX_URL: Rx = Rx::new(r#"ajax_url\s*=\s*['"]([^'"]+)['"]"#);
@@ -490,6 +536,11 @@ fn cards_of(html: &str, location: &str) -> Vec<Film> {
 /// Trang WordPress nhận ?s=; trang Next.js tìm ở /tim-kiem (chưa biết loại trang thì thử ?s= trước).
 pub async fn search(query: &str, base_url: Option<&str>) -> Result<FilmPage> {
     let b = base_url.map(str::to_string).unwrap_or_else(prefs::base_url);
+    let host = host_of(&b).unwrap_or_else(|| b.clone());
+    if crate::feed::debug_fake_fail(&host) {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        return Err(Error::App("máy chủ trả lỗi 502 (giả lỗi — bản thử)".into()));
+    }
     if api_site::is_known(&b) {
         return api_site::list(&api_site::search_url(&b, query)).await;
     }
@@ -502,30 +553,64 @@ pub async fn search(query: &str, base_url: Option<&str>) -> Result<FilmPage> {
     list(&next_site::search_url(&b, query)).await
 }
 
-/// Tìm cùng lúc trên mọi trang trong danh sách: mỗi trang một nhóm, trang đang dùng đứng đầu; lỗi / quá 20 giây thì bỏ.
-pub async fn search_all(query: &str) -> Result<FilmPage> {
-    let mut sites = vec![prefs::base_url()];
-    for s in prefs::sites() {
-        if !sites.contains(&s) {
-            sites.push(s);
+pub fn partition_resting_sites(sites: &[String], is_resting: impl Fn(&str) -> bool) -> (Vec<String>, Vec<String>) {
+    let mut active = Vec::new();
+    let mut skipped_hosts = Vec::new();
+    for s in sites {
+        let host = host_of(s).unwrap_or_else(|| s.clone());
+        if is_resting(&host) {
+            if !skipped_hosts.contains(&host) {
+                skipped_hosts.push(host);
+            }
+        } else {
+            active.push(s.clone());
         }
     }
-    let results = futures::future::join_all(sites.iter().map(|b| with_timeout(20.0, search(query, Some(b.as_str()))))).await;
+    (active, skipped_hosts)
+}
+
+pub fn apply_search_health(outcomes: &[(String, bool)]) {
+    for (host, ok) in outcomes {
+        if *ok {
+            crate::feed::mark_healthy(host);
+        } else {
+            crate::feed::mark_failed(host);
+        }
+    }
+}
+
+async fn search_all_with<F, Fut>(
+    sites: &[String],
+    is_resting: impl Fn(&str) -> bool,
+    run_search: F,
+) -> (Result<FilmPage>, Vec<(String, bool)>)
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Result<FilmPage>>,
+{
+    let (active, skipped_hosts) = partition_resting_sites(sites, is_resting);
+    if active.is_empty() {
+        return (Ok(FilmPage { sections: Vec::new(), skipped_hosts, ..Default::default() }), Vec::new());
+    }
+    let results = futures::future::join_all(active.iter().map(|b| run_search(b.clone()))).await;
     let mut sections = Vec::new();
+    let mut outcomes = Vec::with_capacity(active.len());
     let mut first_error: Option<Error> = None;
     let mut any_ok = false;
-    for (site, r) in sites.iter().zip(results) {
+    for (site, r) in active.iter().zip(results) {
+        let host = host_of(site).unwrap_or_else(|| site.clone());
         match r {
             Ok(p) => {
                 any_ok = true;
+                outcomes.push((host.clone(), true));
                 let all = p.films.into_iter().chain(p.sections.into_iter().flat_map(|s| s.films));
                 let films = distinct_by(all, |f| f.url.clone());
                 if !films.is_empty() {
-                    let name = host_of(site).unwrap_or_else(|| site.clone());
-                    sections.push(FilmSection { title: format!("{name} — {} phim", films.len()), films });
+                    sections.push(FilmSection { title: format!("{host} — {} phim", films.len()), films });
                 }
             }
             Err(e) => {
+                outcomes.push((host, false));
                 if first_error.is_none() {
                     first_error = Some(e);
                 }
@@ -534,10 +619,33 @@ pub async fn search_all(query: &str) -> Result<FilmPage> {
     }
     if let Some(e) = first_error {
         if !any_ok {
-            return Err(e);
+            return (Err(e), outcomes);
         }
     }
-    Ok(FilmPage { sections, ..Default::default() })
+    (Ok(FilmPage { sections, skipped_hosts, ..Default::default() }), outcomes)
+}
+
+/// Tìm cùng lúc trên mọi trang trong danh sách, trả kèm kết quả sức khỏe từng nguồn để UI chỉ áp khi token còn hiện hành.
+pub async fn search_all_outcomes(query: &str) -> (Result<FilmPage>, Vec<(String, bool)>) {
+    let mut sites = vec![prefs::base_url()];
+    for s in prefs::sites() {
+        if !sites.contains(&s) {
+            sites.push(s);
+        }
+    }
+    let q = query.to_string();
+    search_all_with(&sites, crate::feed::resting, move |b| {
+        let q = q.clone();
+        async move { with_timeout(20.0, search(&q, Some(b.as_str()))).await }
+    })
+    .await
+}
+
+/// Tìm cùng lúc trên mọi trang trong danh sách: mỗi trang một nhóm, trang đang dùng đứng đầu; lỗi / quá 20 giây thì bỏ.
+pub async fn search_all(query: &str) -> Result<FilmPage> {
+    let (res, outcomes) = search_all_outcomes(query).await;
+    apply_search_health(&outcomes);
+    res
 }
 
 // ---- Chi tiết phim ----
@@ -1055,5 +1163,83 @@ mod tests {
         send(source(""));
         send(video_of(&src, None));
         send(halim_api::schedule(""));
+    }
+
+    #[test]
+    fn site_twins_bidirectional() {
+        assert_eq!(twin_of("https://hoathinh3d.pw"), Some("https://hoathinh3d.ee".into()));
+        assert_eq!(twin_of("https://hoathinh3d.ee"), Some("https://hoathinh3d.pw".into()));
+        assert_eq!(twin_of("hoathinh3d.pw"), Some("https://hoathinh3d.ee".into()));
+        assert_eq!(twin_of("https://www.hoathinh3d.ee/phim"), Some("https://hoathinh3d.pw".into()));
+        assert_eq!(twin_of("https://yanhh3d.ee"), None);
+    }
+
+    #[test]
+    fn check_zero_films_does_not_change_health() {
+        let host = "unit-test-check-zero.example";
+        crate::feed::mark_healthy(host);
+        // 1 lỗi trước đó
+        apply_check_health(host, false, 0);
+        assert_eq!(crate::feed::host_status(host).map(|s| s.fails), Some(1));
+        // tải được nhưng 0 phim -> không mark_healthy cũng không mark_failed
+        apply_check_health(host, true, 0);
+        assert_eq!(crate::feed::host_status(host).map(|s| s.fails), Some(1));
+        // tải được và > 0 phim -> mark_healthy xóa lỗi
+        apply_check_health(host, true, 5);
+        assert!(crate::feed::host_status(host).is_none());
+    }
+
+    #[test]
+    fn search_all_skips_resting_with_zero_requests_and_returns_ok_when_all_rest() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let sites = vec!["https://a.example".to_string(), "https://b.example".to_string()];
+            let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+            // Trường hợp 1: a.example nghỉ, b.example khỏe -> 1 request tới b.example
+            let c1 = calls.clone();
+            let (res1, out1) = search_all_with(
+                &sites,
+                |h| h == "a.example",
+                move |b| {
+                    let c = c1.clone();
+                    async move {
+                        c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        assert_eq!(b, "https://b.example");
+                        Ok(FilmPage {
+                            films: vec![Film { title: "Phim B".into(), url: "https://b.example/1".into(), ..Default::default() }],
+                            ..Default::default()
+                        })
+                    }
+                },
+            )
+            .await;
+            let page1 = res1.unwrap();
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+            assert_eq!(page1.skipped_hosts, vec!["a.example".to_string()]);
+            assert_eq!(page1.sections.len(), 1);
+            assert_eq!(out1, vec![("b.example".to_string(), true)]);
+
+            // Trường hợp 2: mọi nguồn đều nghỉ -> 0 HTTP request, trả Ok với skipped_hosts đầy đủ
+            calls.store(0, std::sync::atomic::Ordering::SeqCst);
+            let c2 = calls.clone();
+            let (res2, out2) = search_all_with(
+                &sites,
+                |_| true,
+                move |_| {
+                    let c = c2.clone();
+                    async move {
+                        c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Ok(FilmPage::default())
+                    }
+                },
+            )
+            .await;
+            let page2 = res2.unwrap();
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert!(page2.sections.is_empty());
+            assert_eq!(page2.skipped_hosts, vec!["a.example".to_string(), "b.example".to_string()]);
+            assert!(out2.is_empty());
+        });
     }
 }

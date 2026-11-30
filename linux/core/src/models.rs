@@ -83,11 +83,12 @@ impl Category {
 }
 
 /// Đo nhanh một trang: thời gian tải trang chủ (ms) và số phim đọc được (0 = có thể là trang chặn của nhà mạng).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SiteCheck {
     pub ms: i64,
     pub films: usize,
+    pub moved_to: Option<String>,
 }
 
 /// `moved_to`: trang đã chuyển sang tên miền khác (theo chuyển hướng) → gốc mới.
@@ -106,6 +107,8 @@ pub struct FilmPage {
     pub films: Vec<Film>,
     pub next_url: Option<String>,
     pub sections: Vec<FilmSection>,
+    #[serde(default)]
+    pub skipped_hosts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

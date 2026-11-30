@@ -8,12 +8,13 @@ use crate::ui;
 use cbtv::prefs;
 use gtk::prelude::*;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub struct SitesPage {
     base: PageBase,
     checks: RefCell<HashMap<String, String>>,
+    failed_checks: RefCell<HashSet<String>>,
     /// Ô thêm trang nhiều dòng (dán một lần nhiều trang, mỗi dòng một trang); giữ riêng bộ đệm chữ như ô dán danh sách kênh
     /// (tv.rs ask_add). Ô nằm trong khung cuộn `add_box` — khung này được giữ qua các lần dựng lại trang.
     add_buf: gtk::TextBuffer,
@@ -33,7 +34,7 @@ pub fn new() -> Rc<dyn Page> {
     add_box.set_size_request(px(440.0), px(84.0));
     add_box.add(&view);
     add_box.style_context().add_class("frame");
-    let p = Rc::new(SitesPage { base: PageBase::new("sites"), checks: RefCell::new(HashMap::new()), add_buf, add_box });
+    let p = Rc::new(SitesPage { base: PageBase::new("sites"), checks: RefCell::new(HashMap::new()), failed_checks: RefCell::new(HashSet::new()), add_buf, add_box });
     p.base.keep(&p.add_box);
     // Enter xuống dòng; Ctrl+Enter = «Thêm»
     let weak = Rc::downgrade(&p);
@@ -61,6 +62,7 @@ impl SitesPage {
         n.set_margin_bottom(px(16.0));
         b.add(&n);
         let cur = prefs::base_url();
+        let resting = cbtv::feed::resting_hosts();
         for s in prefs::sites() {
             let row = ui::hbox(10.0);
             row.set_margin_bottom(px(10.0));
@@ -91,12 +93,43 @@ impl SitesPage {
                 false,
                 0,
             );
+            if let Some(&until) = resting.get(&host) {
+                let t = ui::dim(&format!("Đang nghỉ tới {}", cbtv::util::local_hm(until)));
+                t.set_valign(gtk::Align::Center);
+                row.pack_start(&t, false, false, 0);
+            }
             if let Some(r) = self.checks.borrow().get(&s) {
                 let t = ui::dim(r);
                 t.set_valign(gtk::Align::Center);
                 row.pack_start(&t, false, false, 0);
             }
             b.add(&row);
+            if resting.contains_key(&host) || self.failed_checks.borrow().contains(&s) {
+                if let Some(twin_url) = cbtv::site::twin_of(&s) {
+                    let twin_host = cbtv::site::host_of(&twin_url).unwrap_or_else(|| twin_url.clone());
+                    if !resting.contains_key(&twin_host) {
+                        let sub = ui::hbox(8.0);
+                        sub.set_margin_start(px(18.0));
+                        sub.set_margin_bottom(px(10.0));
+                        let me = self.clone();
+                        let tw = twin_url.clone();
+                        let th = twin_host.clone();
+                        sub.pack_start(
+                            &ui::pill(&format!("→ Thử bản song sinh ({th})"), move || {
+                                prefs::set_base_url(&tw);
+                                app().set_categories(Vec::new());
+                                app().rebuild_menu();
+                                app().toast(&format!("Đã chuyển sang {th}"));
+                                me.build();
+                            }),
+                            false,
+                            false,
+                            0,
+                        );
+                        b.add(&sub);
+                    }
+                }
+            }
         }
         let me = self.clone();
         b.add(&ui::row(&[ui::pill("Đo tất cả", move || {
@@ -192,12 +225,58 @@ impl SitesPage {
                 async move { cbtv::util::with_timeout(25.0, cbtv::site::check(&s)).await }
             },
             move |r| {
+                let mut key = s2.clone();
                 let text = match r {
-                    Ok(c) if c.films > 0 => format!("{} ms · {} phim", c.ms, c.films),
-                    Ok(c) => format!("{} ms · không thấy phim (bị chặn / đổi giao diện?)", c.ms),
-                    Err(e) => format!("lỗi: {}", cbtv::util::friendly(&e)),
+                    Ok(c) => {
+                        me.failed_checks.borrow_mut().remove(&s2);
+                        if let Some(m) = c.moved_to.as_deref().and_then(prefs::normalize_url) {
+                            if m != s2 {
+                                if c.films > 0 {
+                                    prefs::replace_site(&s2, &m);
+                                    app().rebuild_menu();
+                                    app().toast(&format!(
+                                        "Trang đã chuyển sang {} — app đã đổi theo.",
+                                        cbtv::site::host_of(&m).unwrap_or_default()
+                                    ));
+                                    me.checks.borrow_mut().remove(&s2);
+                                    key = m;
+                                } else {
+                                    let old_u = s2.clone();
+                                    let new_u = m;
+                                    let me2 = me.clone();
+                                    ui::local(async move {
+                                        let old_h = cbtv::site::host_of(&old_u).unwrap_or_else(|| old_u.clone());
+                                        let new_h = cbtv::site::host_of(&new_u).unwrap_or_else(|| new_u.clone());
+                                        if app()
+                                            .confirm(
+                                                &format!("Đổi {old_h} sang {new_h}?"),
+                                                "Trang đích không đọc được phim nào (có thể là trang cảnh báo/chặn).",
+                                                "Đổi sang tên miền mới",
+                                                "Giữ nguyên",
+                                            )
+                                            .await
+                                        {
+                                            prefs::replace_site(&old_u, &new_u);
+                                            app().rebuild_menu();
+                                            app().toast(&format!("Đã đổi sang {new_h}."));
+                                            me2.build();
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                        if c.films > 0 {
+                            format!("{} ms · {} phim", c.ms, c.films)
+                        } else {
+                            format!("{} ms · không thấy phim (bị chặn / đổi giao diện?)", c.ms)
+                        }
+                    }
+                    Err(e) => {
+                        me.failed_checks.borrow_mut().insert(s2.clone());
+                        format!("lỗi: {}", cbtv::util::friendly(&e))
+                    }
                 };
-                me.checks.borrow_mut().insert(s2, text);
+                me.checks.borrow_mut().insert(key, text);
                 me.build();
             },
         );

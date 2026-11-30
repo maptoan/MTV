@@ -297,7 +297,7 @@ pub fn parse_list(root: &Obj, url: &str) -> FilmPage {
     let p = json::obj(json::obj(Some(data), "params"), "pagination").or_else(|| json::obj(Some(root), "pagination"));
     let (page, pages) = (json::int(p, "currentPage", 0), json::int(p, "totalPages", 0));
     let next = (!films.is_empty() && page >= 1 && page < pages).then(|| with_page(url, page + 1));
-    FilmPage { films, next_url: next, sections: Vec::new() }
+    FilmPage { films, next_url: next, sections: Vec::new(), skipped_hosts: Vec::new() }
 }
 
 /// Phim mới cập nhật (đo nhanh trang trong Cài đặt).

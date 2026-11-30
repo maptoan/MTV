@@ -38,6 +38,7 @@ pub struct HomeMix {
     /// Các hàng đang hiện (trừ «Có tập mới» / «Xem tiếp»), theo thứ tự trên trang: loại hàng, id hàng, tên ô đầu — sửa nhanh
     /// (chuyển lên / xuống qua hàng kề, chọn ô của hàng kế sau khi ẩn).
     shown: RefCell<Vec<(String, String, Option<String>)>>,
+    asked_move: RefCell<Option<(String, String)>>,
 }
 
 pub fn new() -> Rc<dyn Page> {
@@ -53,6 +54,7 @@ pub fn new() -> Rc<dyn Page> {
         tv: RefCell::new(Value::Null),
         tv_loading: Cell::new(false),
         shown: RefCell::new(Vec::new()),
+        asked_move: RefCell::new(None),
     })
 }
 
@@ -141,9 +143,39 @@ impl HomeMix {
         if let Some((old, new)) = &s.moved_to {
             if *old == prefs::base_url() {
                 if let Some(nu) = prefs::normalize_url(new) {
-                    prefs::replace_site(old, &nu);
-                    *self.site.borrow_mut() = nu.clone();
-                    app().toast(&format!("Trang đã chuyển sang {} — app đã đổi theo.", cbtv::site::host_of(&nu).unwrap_or_default()));
+                    let web_key = format!("web|{old}");
+                    let films = s.results.iter().find(|(p, _)| p.key() == web_key).map(|(_, r)| r.items.len()).unwrap_or(0);
+                    if films > 0 {
+                        prefs::replace_site(old, &nu);
+                        *self.site.borrow_mut() = nu.clone();
+                        app().toast(&format!("Trang đã chuyển sang {} — app đã đổi theo.", cbtv::site::host_of(&nu).unwrap_or_default()));
+                    } else {
+                        let pair = (old.clone(), nu.clone());
+                        if self.asked_move.borrow().as_ref() != Some(&pair) {
+                            *self.asked_move.borrow_mut() = Some(pair);
+                            let old_u = old.clone();
+                            let new_u = nu;
+                            let me = self.clone();
+                            ui::local(async move {
+                                let old_h = cbtv::site::host_of(&old_u).unwrap_or_else(|| old_u.clone());
+                                let new_h = cbtv::site::host_of(&new_u).unwrap_or_else(|| new_u.clone());
+                                if app()
+                                    .confirm(
+                                        &format!("Đổi {old_h} sang {new_h}?"),
+                                        "Trang đích không đọc được phim nào (có thể là trang cảnh báo/chặn).",
+                                        "Đổi sang tên miền mới",
+                                        "Giữ nguyên",
+                                    )
+                                    .await
+                                {
+                                    prefs::replace_site(&old_u, &new_u);
+                                    *me.site.borrow_mut() = new_u;
+                                    app().rebuild_menu();
+                                    app().toast(&format!("Đã đổi sang {new_h}."));
+                                }
+                            });
+                        }
+                    }
                 }
             }
         }

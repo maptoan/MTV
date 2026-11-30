@@ -158,7 +158,7 @@ pub async fn list(url: &str) -> Result<FilmPage> {
     let root = get_json(url).await?;
     // Trang phim bộ: các khối như trang chủ
     if path_of(url).starts_with("/api/site/") {
-        return Ok(FilmPage { films: Vec::new(), next_url: None, sections: parse_shelves(&root, &api_site::origin(url)) });
+        return Ok(FilmPage { films: Vec::new(), next_url: None, sections: parse_shelves(&root, &api_site::origin(url)), skipped_hosts: Vec::new() });
     }
     Ok(parse_list(&root, url))
 }
@@ -168,7 +168,7 @@ pub fn parse_list(root: &Obj, url: &str) -> FilmPage {
     let films = films(json::arr(Some(root), "results"), &api_site::origin(url));
     let page = json::int(Some(root), "page", 1);
     let next = (!films.is_empty() && page < json::int(Some(root), "totalPages", 0)).then(|| api_site::with_page(url, page + 1));
-    FilmPage { films, next_url: next, sections: Vec::new() }
+    FilmPage { films, next_url: next, sections: Vec::new(), skipped_hosts: Vec::new() }
 }
 
 fn films(a: Option<&Vec<serde_json::Value>>, o: &str) -> Vec<Film> {

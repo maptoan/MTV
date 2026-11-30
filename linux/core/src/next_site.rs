@@ -219,7 +219,7 @@ pub fn parse_list(doc: &Doc, data: &NextData, url: &str) -> FilmPage {
             }
         }
     }
-    FilmPage { films, next_url: next, sections: Vec::new() }
+    FilmPage { films, next_url: next, sections: Vec::new(), skipped_hosts: Vec::new() }
 }
 
 pub fn search_url(base_url: &str, query: &str) -> String {

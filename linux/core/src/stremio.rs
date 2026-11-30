@@ -110,7 +110,7 @@ pub fn parse_list(data: &[u8], url: &str) -> FilmPage {
         let g = extra.get("genre").map(|g| g.strip_prefix("Thể loại: ").unwrap_or(g).to_string());
         next = Some(catalog(&o, g.as_deref(), None, skip));
     }
-    FilmPage { films, next_url: next, sections: Vec::new() }
+    FilmPage { films, next_url: next, sections: Vec::new(), skipped_hosts: Vec::new() }
 }
 
 /// Tham số trong đoạn cuối địa chỉ catalog: "genre=Th%E1…&amp;skip=30.json" → {genre: "Thể loại: …", skip: "30"}.

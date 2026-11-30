@@ -296,26 +296,80 @@ impl SearchPage {
         ui::spawn(
             async move {
                 if all {
-                    cbtv::site::search_all(&q2).await
+                    cbtv::site::search_all_outcomes(&q2).await
                 } else {
-                    cbtv::site::search(&q2, None).await
+                    (cbtv::site::search(&q2, None).await, Vec::new())
                 }
             },
-            move |r| {
+            move |(r, outcomes)| {
                 if t != me.token.get() {
                     return;
+                }
+                if all {
+                    cbtv::site::apply_search_health(&outcomes);
+                } else if let Some(h) = cbtv::site::host_of(&prefs::base_url()) {
+                    if r.is_ok() {
+                        cbtv::feed::mark_healthy(&h);
+                    } else {
+                        cbtv::feed::mark_failed(&h);
+                    }
                 }
                 ui::clear(&me.results);
                 match r {
                     Ok(page) => {
+                        let skipped = page.skipped_hosts;
                         let mut sections = if page.sections.is_empty() {
                             vec![cbtv::FilmSection { title: "Kết quả".into(), films: page.films }]
                         } else {
                             page.sections
                         };
                         sections.retain(|s| !s.films.is_empty());
-                        if sections.is_empty() {
-                            me.results.pack_start(&ui::dim(&format!("Không tìm thấy phim nào cho «{q}».")), false, false, 0);
+                        let all_resting = all && !skipped.is_empty() && {
+                            let mut all_hosts = vec![cbtv::site::host_of(&prefs::base_url()).unwrap_or_default()];
+                            for s in prefs::sites() {
+                                let h = cbtv::site::host_of(&s).unwrap_or(s);
+                                if !all_hosts.contains(&h) {
+                                    all_hosts.push(h);
+                                }
+                            }
+                            all_hosts.iter().all(|h| skipped.contains(h))
+                        };
+                        if all_resting {
+                            let row = ui::hbox(10.0);
+                            let lbl = ui::dim("Tất cả nguồn đang nghỉ.");
+                            lbl.set_valign(gtk::Align::Center);
+                            row.pack_start(&lbl, false, false, 0);
+                            let m2 = me.clone();
+                            row.pack_start(
+                                &ui::pill("↻  Thử lại ngay", move || {
+                                    cbtv::feed::clear_rest();
+                                    m2.search();
+                                }),
+                                false,
+                                false,
+                                0,
+                            );
+                            me.results.pack_start(&row, false, false, 0);
+                        } else {
+                            if !skipped.is_empty() {
+                                let resting = cbtv::feed::resting_hosts();
+                                let names: Vec<String> = skipped
+                                    .iter()
+                                    .map(|h| match resting.get(h) {
+                                        Some(&until) => format!("{h} (tới {})", cbtv::util::local_hm(until)),
+                                        None => h.clone(),
+                                    })
+                                    .collect();
+                                me.results.pack_start(
+                                    &ui::dim(&format!("Đã bỏ qua (đang nghỉ): {}", names.join(", "))),
+                                    false,
+                                    false,
+                                    0,
+                                );
+                            }
+                            if sections.is_empty() {
+                                me.results.pack_start(&ui::dim(&format!("Không tìm thấy phim nào cho «{q}».")), false, false, 0);
+                            }
                         }
                         for s in &sections {
                             me.results.pack_start(&ui::section(&s.title, None, s.films.iter().map(film_card).collect()), false, false, 0);

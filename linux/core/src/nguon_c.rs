@@ -114,7 +114,7 @@ pub fn parse_list(root: &Obj, url: &str) -> FilmPage {
     let pg = json::obj(Some(root), "paginate");
     let (page, pages) = (json::int(pg, "current_page", 0), json::int(pg, "total_page", 0));
     let next = (!films.is_empty() && page >= 1 && page < pages).then(|| api_site::with_page(url, page + 1));
-    FilmPage { films, next_url: next, sections: Vec::new() }
+    FilmPage { films, next_url: next, sections: Vec::new(), skipped_hosts: Vec::new() }
 }
 
 pub async fn detail(url: &str) -> Result<FilmDetail> {
