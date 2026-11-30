@@ -9,6 +9,12 @@ Bản Windows (Windows 10 / 11, một tệp `.exe`) ghi riêng với tiêu đề
 Bản Mac (macOS 12+) ghi riêng với tiêu đề "Mac …", tag `mac-v…`.
 Bản Linux (Ubuntu 22.04+ / Linux Mint 21+ / Debian 12+, tệp `.deb`) ghi riêng với tiêu đề "Linux …", tag `linux-v…`.
 
+## Chưa phát hành — Tự rà soát nguồn (A)
+
+- App tự theo dõi sức khỏe từng nguồn phim: nguồn lỗi 3 lần liên tiếp thì nghỉ (30 phút, rồi 2 giờ, rồi 6 giờ) và được bỏ qua khi tìm kiếm; hết nghỉ thì dùng lại như thường. Đã kiểm chứng trên đường truyền thật 30/11/2026: 2 nguồn chết (`hoathinh3d.pw`, `phim.nguonc.com`) bị đánh dấu nghỉ sau 3 lượt tìm kiếm, lượt thứ 4 bỏ qua cả 2, số phim từ các nguồn sống không đổi (266 phim).
+- Nguồn nghỉ có nhãn "Đang nghỉ tới HH:mm" trong danh sách trang; khi `hoathinh3d.pw` nghỉ, app gợi ý bản song sinh `hoathinh3d.ee`. Khi mọi nguồn đều nghỉ, màn tìm kiếm có nút "Thử lại ngay".
+- Áp dụng cho cả 5 nền tảng (Android, Windows, iOS / Mac, Linux); không quét nền, không đồng bộ sức khỏe nguồn. Commit `f2e6224` (lõi Rust + Linux), `a098ec3` (Windows), `e339265` + `29fbe4e` (Android), `8488d34` (iOS / Mac); CI xanh cả 5 nền tảng.
+
 ## Mac 1.28 — 29/11/2026 (Phát hành MTV đầu tiên)
 
 - Đây là bản **MTV** đầu tiên cho macOS (Mac Catalyst, macOS 12+, `x86_64` + `arm64`, mã gói `vn.mtv.tv`, repo `maptoan/MTV`).

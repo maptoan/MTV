@@ -686,6 +686,9 @@ Lúc xem nhấn ▼ → **Thu nhỏ vào góc** (hoặc phím Window của remot
   server không đỡ.
 - **Trang chậm / bị chặn**: mở **Đổi trang phim** để xem trang nào nhanh. "✗ không vào được" = không kết nối được;
   "không đọc được phim" = vào được nhưng không có danh sách phim (có thể là trang chặn của nhà mạng).
+- **Nguồn chết, app tự bỏ qua (bản sắp tới)**: nguồn phim lỗi 3 lần liên tiếp thì app cho nghỉ (30 phút, rồi 2 giờ, rồi 6 giờ)
+  và bỏ qua khi tìm kiếm; nguồn nghỉ hiện "Đang nghỉ tới HH:mm" trong danh sách trang. `hoathinh3d.pw` nghỉ thì app gợi ý
+  dùng bản song sinh `hoathinh3d.ee`. Mọi nguồn đều nghỉ thì màn tìm kiếm có nút "Thử lại ngay".
 - **Trang đổi giao diện** (app không đọc được danh sách): dùng mục **Duyệt web** để xem bằng con trỏ.
 
 ## DNS mã hoá (DoH / DoT, bật sẵn từ 2.11)
