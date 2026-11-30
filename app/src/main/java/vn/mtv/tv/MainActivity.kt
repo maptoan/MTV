@@ -52,6 +52,8 @@ class MainActivity : BaseActivity() {
     private lateinit var siteLabel: TextView
     private lateinit var search: EditText
     private lateinit var status: StatusView
+    private lateinit var statusRetry: TextView
+    private lateinit var statusTwin: TextView
     private lateinit var side: View
     private lateinit var scrim: View
     private lateinit var menuBtn: View
@@ -135,6 +137,17 @@ class MainActivity : BaseActivity() {
         siteLabel = findViewById(R.id.siteLabel)
         search = findViewById(R.id.search)
         status = StatusView(findViewById(R.id.status))
+        val statusBox = findViewById<LinearLayout>(R.id.status)
+        statusRetry = statusBox.findViewById(R.id.statusRetry)
+        statusTwin = (layoutInflater.inflate(R.layout.item_button, statusBox, false) as TextView).apply {
+            visibility = View.GONE
+            (layoutParams as? LinearLayout.LayoutParams)?.apply {
+                topMargin = dp(10)
+                marginEnd = 0
+            }
+            focusForRemote()
+        }
+        statusBox.addView(statusTwin)
         side = findViewById(R.id.side)
         scrim = findViewById(R.id.scrim)
         menuBtn = findViewById(R.id.menuBtn)
@@ -788,7 +801,27 @@ class MainActivity : BaseActivity() {
         if (imdb) showList(url) { ImdbTop.forList(url) } else showList(url)
     }
 
+    private fun resetStatusExtras() {
+        statusTwin.visibility = View.GONE
+        statusRetry.setText(R.string.retry)
+    }
+
+    private fun confirmReplaceSite(old: String, new: String, after: () -> Unit) {
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Trang chuyển hướng")
+            .setMessage("${Site.hostOf(old)} chuyển hướng sang ${Site.hostOf(new)} nhưng không đọc được phim. Bạn có muốn đổi sang ${Site.hostOf(new)} không?")
+            .setPositiveButton("Đổi link") { _, _ ->
+                Prefs.replaceSite(old, new)
+                showSiteLabel()
+                toast("Đã chuyển sang ${Site.hostOf(new)}.")
+                after()
+            }
+            .setNegativeButton("Giữ nguyên", null)
+            .show()
+    }
+
     private fun showHome() {
+        resetStatusExtras()
         loadedMix = Prefs.homeMixOn
         loadedKids = Prefs.kids
         loadedRows = rowsSignature()
@@ -808,10 +841,17 @@ class MainActivity : BaseActivity() {
         background({ Site.home(base) }) { r ->
             if (t != token) return@background
             r.onSuccess { home ->
+                val count = home.sections.sumOf { it.films.size }
+                val host = Site.hostOf(base) ?: base
+                if (count > 0) Feed.healthy(host)
                 home.movedTo?.let {
-                    Prefs.replaceSite(base, it)
-                    showSiteLabel()
-                    toast("Trang đã chuyển sang ${Site.hostOf(it)} — đã tự cập nhật link.")
+                    if (count > 0) {
+                        Prefs.replaceSite(base, it)
+                        showSiteLabel()
+                        toast("Trang đã chuyển sang ${Site.hostOf(it)} — đã tự cập nhật link.")
+                    } else {
+                        confirmReplaceSite(base, it) { showHome() }
+                    }
                 }
                 loadedBase = Prefs.baseUrl
                 if (home.categories.isNotEmpty() && home.categories != categories) {
@@ -833,9 +873,29 @@ class MainActivity : BaseActivity() {
                 }
             }.onFailure {
                 loadedBase = base
-                status.message("Không tải được trang chủ.\n${it.friendly()}", ::showHome)
+                val host = Site.hostOf(base) ?: base
+                Feed.failed(host)
+                status.message("Không tải được trang chủ.
+${it.friendly()}", ::showHome)
+                val twin = Site.twinOf(base)?.takeIf { tw ->
+                    Feed.resting(host) && !Feed.resting(Site.hostOf(tw) ?: tw)
+                }
+                if (twin != null) {
+                    statusTwin.text = "Thử bản song sinh (${Site.hostOf(twin)})"
+                    statusTwin.visibility = View.VISIBLE
+                    statusTwin.setOnClickListener {
+                        Prefs.baseUrl = twin
+                        resetStatusExtras()
+                        showSiteLabel()
+                        toast("Đã chuyển sang ${Site.hostOf(twin)}")
+                        showHome()
+                    }
+                } else {
+                    statusTwin.visibility = View.GONE
+                }
             }
         }
+    }
     }
 
     /** Một lượt tải trang chủ tổng hợp: t = token; shown = đã hiện gì đó (trang lần trước / bản lưu); fresh = đã có bản mới. */
@@ -940,12 +1000,13 @@ class MainActivity : BaseActivity() {
         autoFresh = snap.fresh
         homeNote.text = kidsNote(snap.note)
         snap.movedTo?.let { (old, new) ->
-            if (old == Prefs.baseUrl) {
+            if (old == Prefs.baseUrl && !snap.empty && snap.rows.isNotEmpty()) {
                 Prefs.replaceSite(old, new)
                 loadedBase = new
                 showSiteLabel()
                 toast("Trang đã chuyển sang ${Site.hostOf(new)} — đã tự cập nhật link.")
             }
+        }
         }
         snap.categories?.let {
             if (it.isNotEmpty() && it != categories) {
@@ -1311,7 +1372,7 @@ class MainActivity : BaseActivity() {
      * Một lần tìm mọi trang. queue: trang chưa hỏi (theo thứ tự danh sách, trang đang dùng trước); running: trang đang hỏi
      * (tối đa SEARCH_AT_ONCE); rows = các hàng kết quả đã hiện (không kể dòng ghi chú).
      */
-    private class SearchRun(val token: Int, val query: String, sites: List<String>) {
+    private class SearchRun(val token: Int, val query: String, sites: List<String>, val skippedHosts: List<String> = emptyList()) {
         val queue = ArrayDeque(sites)
         val running = ArrayList<String>()
         val empty = ArrayList<String>()
@@ -1351,14 +1412,20 @@ class MainActivity : BaseActivity() {
         val q = search.text.toString().trim()
         if (q.isEmpty()) return
         hideKeyboard(search)
+        resetStatusExtras()
         titleView.text = "Tìm: $q (mọi trang)"
         val t = ++token
         nextUrl = null
         gridAdapter.clear()
         val sites = (listOf(Prefs.baseUrl) + Prefs.sites).distinct()
-        val run = SearchRun(t, q, sites)
+        val part = Site.partitionRestingSites(sites)
+        val run = SearchRun(t, q, part.active, part.skippedHosts)
         searchRun = run
-        status.loading("Đang tìm «$q» trên ${sites.size} trang…")
+        if (part.active.isEmpty()) {
+            showSearch(run, emptyList())
+            return
+        }
+        status.loading("Đang tìm «$q» trên ${part.active.size} trang…")
         startSearches(run)
     }
 
@@ -1383,9 +1450,12 @@ class MainActivity : BaseActivity() {
     private fun siteSearched(run: SearchRun, host: String, r: Result<FilmPage>?) {
         if (!searchLive(run) || !run.running.remove(host)) return
         val films = r?.getOrNull()?.let { p -> (p.films + p.sections.flatMap { it.films }).distinctBy { it.url } }
-        when {
-            films == null -> run.failed += host
-            films.isEmpty() -> run.empty += host
+        if (films == null) {
+            Feed.failed(host)
+            run.failed += host
+        } else {
+            Feed.healthy(host)
+            if (films.isEmpty()) run.empty += host
         }
         startSearches(run)
         showSearch(run, if (films.isNullOrEmpty()) emptyList() else listOf(HeaderRow("$host — ${films.size} phim")) + films.map { FilmRow(it) })
@@ -1397,21 +1467,48 @@ class MainActivity : BaseActivity() {
         if (waiting.isNotEmpty()) notes += "Đang tìm: ${waiting.joinToString(", ")}…"
         if (run.empty.isNotEmpty()) notes += "Không có phim: ${run.empty.joinToString(", ")}"
         if (run.failed.isNotEmpty()) notes += "Không trả lời: ${run.failed.joinToString(", ")}"
+        if (run.skippedHosts.isNotEmpty()) {
+            val restMap = Feed.restingHosts()
+            val skippedText = run.skippedHosts.joinToString(", ") { h ->
+                restMap[h]?.let { "$h (đang nghỉ tới ${Feed.restTime(it)})" } ?: h
+            }
+            notes += "Đã bỏ qua (đang nghỉ): $skippedText"
+        }
         val note = notes.takeIf { it.isNotEmpty() }?.let { NoteRow(it.joinToString("   ·   ")) }
         val before = run.rows.size
         run.rows += added
         if (run.rows.isEmpty()) {
-            val text = notes.joinToString("\n")
+            val text = notes.joinToString("
+")
             when {
-                waiting.isNotEmpty() -> status.loading("Đang tìm «${run.query}»…\n$text")
-                run.empty.isEmpty() -> status.message("Không tìm được — các trang không trả lời.\n${notes.joinToString("\n")}", ::doSearch)
-                else -> status.message("Không tìm thấy phim nào tên «${run.query}».\n$text")
+                waiting.isNotEmpty() -> status.loading("Đang tìm «${run.query}»…
+$text")
+                run.skippedHosts.isNotEmpty() && run.empty.isEmpty() && run.failed.isEmpty() -> {
+                    status.message("Tất cả nguồn đang nghỉ.
+$text") {
+                        Feed.clearRest()
+                        doSearch()
+                    }
+                    statusRetry.text = "Thử lại ngay"
+                }
+                run.empty.isEmpty() -> {
+                    resetStatusExtras()
+                    status.message("Không tìm được — các trang không trả lời.
+$text", ::doSearch)
+                }
+                else -> {
+                    resetStatusExtras()
+                    status.message("Không tìm thấy phim nào tên «${run.query}».
+$text")
+                }
             }
             return
         }
         status.hide()
+        resetStatusExtras()
         if (before == 0) gridAdapter.submit(run.rows + listOfNotNull(note), focusFirst = true)
         else gridAdapter.replaceTail(before, added + listOfNotNull(note))
+    }
     }
 
     /**

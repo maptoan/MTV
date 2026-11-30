@@ -340,4 +340,69 @@ class FeedTest {
         assertEquals(setOf("cn", "kh"), Prefs.homeTopics)
         assertNotNull(Prefs.feedHealth)
     }
+
+    @Test
+    fun siteTwinsParityAndLookup() {
+        assertEquals(
+            listOf("hoathinh3d.pw" to "hoathinh3d.ee", "hoathinh3d.ee" to "hoathinh3d.pw"),
+            Site.SITE_TWINS,
+        )
+        assertEquals("https://hoathinh3d.ee", Site.twinOf("https://hoathinh3d.pw"))
+        assertEquals("https://hoathinh3d.pw", Site.twinOf("https://hoathinh3d.ee"))
+        assertEquals("https://hoathinh3d.ee", Site.twinOf("hoathinh3d.pw"))
+        assertEquals("https://hoathinh3d.pw", Site.twinOf("https://www.hoathinh3d.ee/phim"))
+        assertNull(Site.twinOf("https://yanhh3d.ee"))
+    }
+
+    @Test
+    fun feedHealthRestAndClear() {
+        Prefs.init(MemoryPrefs())
+        val host = "a.example"
+        assertFalse(Feed.resting(host))
+        Feed.failed(host)
+        Feed.failed(host)
+        assertFalse(Feed.resting(host))
+        Feed.failed(host)
+        assertTrue(Feed.resting(host))
+        assertTrue(host in Feed.restingHosts())
+        Feed.healthy(host)
+        assertFalse(Feed.resting(host))
+        repeat(3) { Feed.failed(host) }
+        assertTrue(Feed.resting(host))
+        Feed.clearRest()
+        assertFalse(Feed.resting(host))
+    }
+
+    @Test
+    fun searchAllSkipsRestingAndAllRestingReturnsEmptyWithSkippedHosts() {
+        val sites = listOf("https://a.example", "https://b.example")
+        val called1 = ArrayList<String>()
+        val page1 = Site.searchAll(
+            query = "tien nghich",
+            sites = sites,
+            isResting = { it == "a.example" },
+            runSearch = { _, b ->
+                called1 += b
+                Result.success(FilmPage(listOf(Film("$b/phim/1", "Tiên Nghịch", null, null)), null))
+            },
+        )
+        assertEquals(listOf("https://b.example"), called1)
+        assertEquals(listOf("a.example"), page1.skippedHosts)
+        assertEquals(1, page1.sections.size)
+
+        val called2 = ArrayList<String>()
+        val page2 = Site.searchAll(
+            query = "tien nghich",
+            sites = sites,
+            isResting = { true },
+            runSearch = { _, b ->
+                called2 += b
+                Result.success(FilmPage(emptyList(), null))
+            },
+        )
+        assertTrue(called2.isEmpty())
+        assertTrue(page2.films.isEmpty())
+        assertTrue(page2.sections.isEmpty())
+        assertEquals(listOf("a.example", "b.example"), page2.skippedHosts)
+    }
 }

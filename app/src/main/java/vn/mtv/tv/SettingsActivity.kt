@@ -249,6 +249,7 @@ class SettingsActivity : BaseActivity() {
             retryBtn.text = "Thử lại ngay: " + resting.keys.joinToString(", ") { siteTag(it, sites) } + " (đang tạm nghỉ tới $until)"
             retryBtn.setOnClickListener {
                 Feed.clearRest()
+                showSites()
                 retryBtn.visibility = View.GONE
                 toast("Trang chủ sẽ hỏi lại các trang này ở lần tải tới.")
             }
@@ -643,17 +644,39 @@ class SettingsActivity : BaseActivity() {
     private fun showSites() {
         recent.removeAllViews()
         val inflater = LayoutInflater.from(this)
+        val resting = Feed.restingHosts()
         for (u in Prefs.sites) {
+            val host = Site.hostOf(u) ?: u
+            val restUntil = resting[host]
             val b = inflater.inflate(R.layout.item_button, recent, false) as TextView
-            b.text = Site.hostOf(u) ?: u
+            b.text = if (restUntil != null) "$host · Đang nghỉ tới ${Feed.restTime(restUntil)}" else host
             b.isActivated = u == Prefs.baseUrl
             b.setOnClickListener {
                 url.setText(u)
                 save()
             }
-            recent.addView(b)
+            val twin = if (restUntil != null) {
+                Site.twinOf(u)?.takeIf { !Feed.resting(Site.hostOf(it) ?: it) }
+            } else null
+            if (twin != null) {
+                val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                col.addView(b)
+                val twinBtn = inflater.inflate(R.layout.item_button, col, false) as TextView
+                twinBtn.text = "Gợi ý bản song sinh: Thử ${Site.hostOf(twin)} →"
+                twinBtn.setOnClickListener {
+                    Prefs.baseUrl = twin
+                    url.setText(twin)
+                    showSites()
+                    showServer()
+                    toast("Đã chuyển sang ${Site.hostOf(twin)}")
+                    test()
+                }
+                col.addView(twinBtn)
+                recent.addView(col)
+            } else {
+                recent.addView(b)
+            }
         }
-        // Trang mẫu đã xoá khỏi danh sách (vd phimmois.fun): thêm lại một chạm
         for (u in Prefs.missingPresets) {
             val b = inflater.inflate(R.layout.item_button, recent, false) as TextView
             b.text = "＋ ${Site.hostOf(u) ?: u}"
@@ -753,35 +776,64 @@ class SettingsActivity : BaseActivity() {
         test()
     }
 
+    private fun confirmReplaceSite(old: String, new: String) {
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Trang chuyển hướng")
+            .setMessage("${Site.hostOf(old)} chuyển hướng sang ${Site.hostOf(new)} nhưng không đọc được phim. Bạn có muốn đổi sang ${Site.hostOf(new)} không?")
+            .setPositiveButton("Đổi link") { _, _ ->
+                Prefs.replaceSite(old, new)
+                url.setText(new)
+                showSites()
+                showServer()
+                toast("Đã chuyển sang ${Site.hostOf(new)}.")
+                test()
+            }
+            .setNegativeButton("Giữ nguyên", null)
+            .show()
+    }
+
     private fun test() {
         val base = Prefs.normalizeUrl(url.text.toString())
         if (base == null) {
             toast("Link không hợp lệ.")
             return
         }
+        val host = Site.hostOf(base) ?: base
         val t = ++testToken
         result.visibility = View.VISIBLE
         result.setTextColor(colorOf(R.color.text_dim))
-        result.text = "Đang kiểm tra ${Site.hostOf(base)}…"
+        result.text = "Đang kiểm tra $host…"
         background({ Site.home(base) }) { r ->
             if (t != testToken) return@background
             r.onSuccess { home ->
                 val count = home.sections.sumOf { it.films.size }
-                val moved = home.movedTo?.let { "\nTrang chuyển hướng sang ${Site.hostOf(it)}." } ?: ""
+                val movedTo = home.movedTo
+                val moved = movedTo?.let { "
+Trang chuyển hướng sang ${Site.hostOf(it)}." } ?: ""
                 if (count > 0) {
+                    Feed.healthy(host)
                     result.setTextColor(colorOf(R.color.brand))
                     result.text = "✓ Kết nối được — đọc được $count phim, ${home.categories.size} thể loại.$moved"
+                    if (movedTo != null) {
+                        Prefs.replaceSite(base, movedTo)
+                        url.setText(movedTo)
+                        showServer()
+                        toast("Trang đã chuyển sang ${Site.hostOf(movedTo)} — đã tự cập nhật link.")
+                    }
+                    showSites()
                 } else {
                     result.setTextColor(colorOf(R.color.focus))
                     result.text = "Kết nối được nhưng không đọc được danh sách phim (trang khác giao diện?). " +
                         "Vẫn có thể dùng mục «Duyệt web».$moved"
+                    if (movedTo != null) confirmReplaceSite(base, movedTo)
                 }
             }.onFailure {
+                Feed.failed(host)
+                showSites()
                 result.setTextColor(0xFFFF6B6B.toInt())
                 result.text = "✗ Không kết nối được: ${it.friendly()}"
             }
         }
     }
-
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 }

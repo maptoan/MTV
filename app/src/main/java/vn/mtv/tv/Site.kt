@@ -15,12 +15,13 @@ data class Section(val title: String, val films: List<Film>)
 data class Category(val title: String, val url: String)
 
 /** Đo nhanh một trang: thời gian tải trang chủ (ms) và số phim đọc được (0 = có thể là trang chặn của nhà mạng). */
-data class SiteCheck(val ms: Long, val films: Int)
+data class SiteCheck(val ms: Long, val films: Int, val movedTo: String? = null)
 
 /** movedTo: trang đã chuyển sang tên miền khác (theo chuyển hướng) → gốc mới. */
 data class Home(val sections: List<Section>, val categories: List<Category>, val movedTo: String?)
 /** sections: trang chia nhóm (vd lịch chiếu theo ngày) — khi có thì hiển thị thay cho films. */
-data class FilmPage(val films: List<Film>, val nextUrl: String?, val sections: List<Section> = emptyList(), val note: String? = null)
+data class FilmPage(val films: List<Film>, val nextUrl: String?, val sections: List<Section> = emptyList(), val note: String? = null, val skippedHosts: List<String> = emptyList())
+data class SearchPartition(val active: List<String>, val skippedHosts: List<String>)
 data class Episode(val title: String, val url: String)
 
 /** Một danh sách tập, vd "Việt Sub" / "Thuyết Minh" (trang HaLim chia tập theo server). */
@@ -126,17 +127,40 @@ object Site {
     /** Trang chỉ có khung rỗng cho ứng dụng JS (vd <div id="root"></div>) — dữ liệu không nằm trong HTML. */
     private fun isAppShell(doc: Document) =
         doc.selectFirst("#root, #app, #__nuxt")?.let { it.childrenSize() == 0 } == true && doc.select("a[href]").size < 5
+    /** Cặp nguồn song sinh cùng nội dung (chỉ cặp đã kiểm chứng sống/chết thật). */
+    val SITE_TWINS: List<Pair<String, String>> = listOf(
+        "hoathinh3d.pw" to "hoathinh3d.ee",
+        "hoathinh3d.ee" to "hoathinh3d.pw",
+    )
+
+    /** Trả về URL gốc của bản song sinh (vd https://hoathinh3d.ee) nếu có trong SITE_TWINS. */
+    fun twinOf(urlOrHost: String): String? {
+        val lower = urlOrHost.trim().lowercase()
+        val h = hostOf(urlOrHost) ?: lower.removePrefix("www.")
+        return SITE_TWINS.firstOrNull { it.first == h }?.second?.let { "https://$it" }
+    }
 
     /** Thời gian tính phần tải qua mạng, không tính lúc đọc HTML (TV yếu đọc chậm, không phải lỗi của trang). */
     fun check(base: String): SiteCheck {
         val t0 = System.nanoTime()
-        if (ApiSite.isKnown(base)) {
-            val films = ApiSite.list(ApiSite.newestUrl(base)).films.size
-            return SiteCheck((System.nanoTime() - t0) / 1_000_000, films)
+        val host = hostOf(base) ?: base
+        try {
+            if (ApiSite.isKnown(base)) {
+                val films = ApiSite.list(ApiSite.newestUrl(base)).films.size
+                if (films > 0) Feed.healthy(host)
+                return SiteCheck((System.nanoTime() - t0) / 1_000_000, films)
+            }
+            val r = Http.get("$base/")
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            val doc = Jsoup.parse(r.body, r.url)
+            val movedTo = originOf(doc.location())?.takeIf { hostOf(it) != hostOf(base) }
+            val films = parseHome(doc).sections.sumOf { it.films.size }
+            if (films > 0) Feed.healthy(host)
+            return SiteCheck(ms, films, movedTo)
+        } catch (e: Throwable) {
+            Feed.failed(host)
+            throw e
         }
-        val r = Http.get("$base/")
-        val ms = (System.nanoTime() - t0) / 1_000_000
-        return SiteCheck(ms, parseHome(Jsoup.parse(r.body, r.url)).sections.sumOf { it.films.size })
     }
 
     /** Gom thẻ phim theo tiêu đề khối đứng trước nó (theo thứ tự trong trang). */
@@ -342,6 +366,43 @@ object Site {
             if (!NextSite.isKnown(base)) return page
         }
         return list(NextSite.searchUrl(base, query))
+    }
+
+    /** Tách danh sách nguồn thành nhóm đang hoạt động và danh sách host đang tạm nghỉ. */
+    fun partitionRestingSites(
+        sites: List<String>,
+        isResting: (String) -> Boolean = Feed::resting,
+    ): SearchPartition {
+        val active = ArrayList<String>()
+        val skipped = ArrayList<String>()
+        for (s in sites) {
+            val host = hostOf(s) ?: s
+            if (isResting(host)) {
+                if (host !in skipped) skipped += host
+            } else {
+                active += s
+            }
+        }
+        return SearchPartition(active, skipped)
+    }
+
+    fun searchAll(
+        query: String,
+        sites: List<String> = (listOf(Prefs.baseUrl) + Prefs.sites).distinct(),
+        isResting: (String) -> Boolean = Feed::resting,
+        runSearch: (String, String) -> Result<FilmPage> = { q, b -> runCatching { search(q, b) } },
+    ): FilmPage {
+        val (active, skippedHosts) = partitionRestingSites(sites, isResting)
+        if (active.isEmpty()) return FilmPage(emptyList(), null, emptyList(), skippedHosts = skippedHosts)
+        val sections = ArrayList<Section>()
+        for (base in active) {
+            val host = hostOf(base) ?: base
+            val films = runSearch(query, base).getOrNull()
+                ?.let { p -> (p.films + p.sections.flatMap { it.films }).distinctBy { it.url } }
+                .orEmpty()
+            if (films.isNotEmpty()) sections += Section("$host — ${films.size} phim", films)
+        }
+        return FilmPage(emptyList(), null, sections, skippedHosts = skippedHosts)
     }
 
     // ---- Chi tiết phim ----

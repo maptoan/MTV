@@ -412,7 +412,7 @@ object Feed {
     }
 
     @Synchronized
-    private fun healthy(host: String) {
+    internal fun healthy(host: String) {
         val h = health()
         if (!h.has(host)) return
         h.remove(host)
@@ -420,7 +420,7 @@ object Feed {
     }
 
     @Synchronized
-    private fun failed(host: String) {
+    internal fun failed(host: String) {
         val h = health()
         val o = h.optJSONObject(host) ?: JSONObject()
         val f = o.optInt("f") + 1
@@ -438,6 +438,8 @@ object Feed {
     fun clearRest() {
         Prefs.feedHealth = "{}"
     }
+
+    fun restTime(ms: Long): String = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).format(java.util.Date(ms))
 
     private fun objects(a: JSONArray?): List<JSONObject> =
         if (a == null) emptyList() else (0 until a.length()).mapNotNull { a.optJSONObject(it) }
