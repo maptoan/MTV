@@ -46,7 +46,7 @@ fn page(title: &str, body: &str) -> Html<String> {
 <title>{} - MTV</title><style>\
 body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#111;color:#eee;margin:0;padding:10px}}\
 a{{color:#ffb26b;text-decoration:none}}h1{{font-size:20px}}h2{{font-size:16px;margin:18px 0 8px}}\
-.grid{{overflow:hidden}}.card{{float:left;width:31%;margin:1%;background:#1d1d1d;border-radius:8px;overflow:hidden}}\
+.grid{{overflow:hidden;font-size:0}}.card{{display:inline-block;vertical-align:top;width:31%;margin:1%;background:#1d1d1d;border-radius:8px;overflow:hidden;font-size:13px}}\
 .card img{{width:100%;height:44vw;max-height:340px;object-fit:cover;object-position:center top;display:block;background:#333}}\
 .card .t{{padding:6px;font-size:13px;min-height:34px;overflow:hidden}}\
 input[type=text]{{width:70%;padding:9px;font-size:16px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}}\
@@ -265,12 +265,18 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
         // Qua /player/embed (token): nguồn khóa Referer như streamfree được
         // máy chủ tải hộ; sandbox không allow-same-origin để mã nguồn không
         // chạm được phiên MTV.
-        let tok = app.issue(&video.url, &ep, "embed");
+        let vhost = cbtv::site::host_of(&video.url).unwrap_or_default();
+        let (isrc, sandbox) = if vhost.ends_with("streamfree.vip") {
+            (format!("/player/embed?token={}", app.issue(&video.url, &ep, "embed")), "allow-scripts allow-presentation")
+        } else {
+            (video.url.clone(), "allow-scripts allow-same-origin allow-presentation")
+        };
         body.push_str(&format!(
             "<p class=\"note\">Nguồn nhúng, có thể kèm quảng cáo của trang gốc. Không phát được? <a href=\"{}\" target=\"_blank\" rel=\"noopener\">Mở trang tập gốc</a>.</p>\
-<iframe src=\"/player/embed?token={}\" sandbox=\"allow-scripts allow-presentation\" allow=\"autoplay; fullscreen; encrypted-media\" referrerpolicy=\"no-referrer\" allowfullscreen></iframe>",
+<iframe src=\"{}\" sandbox=\"{}\" allow=\"autoplay; fullscreen; encrypted-media\" referrerpolicy=\"no-referrer\" allowfullscreen></iframe>",
             esc(&ep),
-            tok
+            esc(&isrc),
+            sandbox
         ));
     }
     page("Xem phim", &body)

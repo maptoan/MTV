@@ -494,6 +494,7 @@ async fn api_resolve(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Js
         let tok = app.issue(&video.url, &ep, "embed");
         Ok(Json(json!({
             "mode": "embed", "embedToken": tok, "embedUrl": video.url, "epUrl": ep,
+            "embedSandbox": cbtv::site::host_of(&video.url).map(|h| h.ends_with("streamfree.vip")).unwrap_or(false),
             "servers": src.servers, "server": server.map(|s| s.kind)
         })))
     }

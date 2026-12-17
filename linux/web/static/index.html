@@ -65,7 +65,8 @@ async function search(){
     if(j.skippedHosts&&j.skippedHosts.length)h+=`<p class="muted">Nguồn đang nghỉ, đã bỏ qua: ${esc(j.skippedHosts.join(', '))}</p>`;
     if(j.sections&&j.sections.length)h+=j.sections.map(s=>`<h2>${esc(s.title)}</h2><div class="grid">${s.films.map(f=>filmCard(f)).join('')}</div>`).join('');
     if(j.films&&j.films.length)h+=`<div class="grid">${j.films.map(f=>filmCard(f)).join('')}</div>`;
-    app.innerHTML=h||'<p>Không thấy phim.</p>';
+    if(!((j.sections&&j.sections.length)||(j.films&&j.films.length)))h+='<p>Không thấy phim nào khớp từ khóa.</p>';
+    app.innerHTML=h;
   }catch(e){fail(e)}
 }
 async function film(url){
@@ -111,7 +112,7 @@ async function resolve(server){
   }else if(j.mode==='file'){
     inner=`<video id="player" controls autoplay playsinline src="${esc(j.url)}"></video>`;
   }else if(j.mode==='embed'){
-    inner=`<iframe id="player" sandbox="allow-scripts allow-presentation" allow="autoplay; fullscreen; encrypted-media" allowfullscreen src="/player/embed?token=${j.embedToken}"></iframe>
+    inner=`<iframe id="player" ${j.embedSandbox?'sandbox="allow-scripts allow-presentation"':''} allow="autoplay; fullscreen; encrypted-media" allowfullscreen src="/player/embed?token=${j.embedToken}"></iframe>
            <div class="row"><a href=\"${esc(safeUrl(j.epUrl||j.embedUrl))}\" target="_blank" rel="noopener"><button>Mở trang tập gốc ở tab mới</button></a></div>`;
   }else{
     inner=`<div class="row"><a href=\"${esc(safeUrl(j.url))}\" target="_blank" rel="noopener"><button>Mở trang tập ở tab mới</button></a></div>
