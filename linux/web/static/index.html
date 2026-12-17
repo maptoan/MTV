@@ -24,7 +24,7 @@
   .muted{color:#9aa4b2}.err{color:#f87171;white-space:pre-wrap}
   #player{width:100%;aspect-ratio:16/9;background:#000;border:0;border-radius:10px}
   .hist{font-size:13px}
-  @media(max-width:640px){.grid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr))}}
+  @media(max-width:640px){.grid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr))}header{gap:6px;padding:8px}header input{flex:1 1 120px;min-width:0}header select{flex:1 1 110px;min-width:0}input,select,button{padding:8px 9px;font-size:14px}}
 </style>
 </head>
 <body>
@@ -35,6 +35,8 @@
   <select id="site"><option value="">Mọi nguồn</option></select>
   <button onclick="search()">Tìm</button>
   <button onclick="showHistory()">Lịch sử</button>
+  <a href="/lite"><button>Bản nhẹ</button></a>
+  <a href="/logout"><button>Đăng xuất</button></a>
 </header>
 <main id="app"><p class="muted">Đang tải…</p></main>
 <script>
@@ -42,7 +44,7 @@ const app=document.getElementById('app');
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const enc=s=>{try{return encodeURIComponent(String(s==null?'':s)).replace(/'/g,'%27')}catch(e){return ''}};
 const safeUrl=u=>{try{const x=new URL(String(u==null?'':u),location.href);if(x.protocol!=='https:'&&x.protocol!=='http:')return '#';x.username='';x.password='';return x.href}catch(e){return '#'}};
-let curFilm=null, curEp=null, curServers=[], saveTimer=null;
+let curFilm=null, curEp=null, curServers=[], saveTimer=null, curServer='', triedServers=[];
 async function api(path){const r=await fetch(path);if(r.status===401){location.href='/login?next='+encodeURIComponent(location.pathname);throw new Error('Cần đăng nhập')}const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Lỗi '+r.status));return j}
 function filmCard(f,chip){return `<div class="card" onclick="film(decodeURIComponent('${enc(f.url)}'))">${f.poster?`<img loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(f.poster)}" alt="">`:''}<div>${esc(f.title)}${f.badge?`<br><span class="badge">${esc(f.badge)}</span>`:''}${chip?`<br><span class="muted">${esc(chip)}</span>`:''}</div></div>`}
 function fail(e){app.innerHTML=`<p class="err">${esc(e.message||e)}</p>`}
@@ -75,13 +77,13 @@ async function film(url){
       ${d.poster?`<img referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(d.poster)}" style="max-width:220px;border-radius:10px" alt="">`:''}
       ${d.info?`<p class="muted">${esc(d.info)}</p>`:''}${d.description?`<p>${esc(d.description)}</p>`:''}
       <div id="stage"></div>
-      ${d.groups.map(g=>`<h2>${esc(g.name)}</h2><div class="row">${g.episodes.map(e=>`<button class="ep" onclick="play(decodeURIComponent('${enc(e.url)}'),decodeURIComponent('${enc(e.title)}'))">${esc(e.title)}</button>`).join('')}</div>`).join('')}`;
+      ${d.groups.length?d.groups.map(g=>`<h2>${esc(g.name)}</h2><div class="row">${g.episodes.map(e=>`<button class="ep" onclick="play(decodeURIComponent('${enc(e.url)}'),decodeURIComponent('${enc(e.title)}'))">${esc(e.title)}</button>`).join('')}</div>`).join(''):'<p class="muted">Nguồn chưa có danh sách tập cho phim này. Thử tìm phim này ở nguồn khác.</p>'}`;
     window.scrollTo(0,0);
   }catch(e){fail(e)}
 }
 function posKey(ep){return 'mtv-pos:'+ep}
 async function play(ep,title){
-  curEp={url:ep,title};
+  curEp={url:ep,title};triedServers=[];
   const stage=document.getElementById('stage');
   stage.innerHTML='<p class="muted">Đang lấy link phát…</p>';
   try{await resolve('')}catch(e){stage.innerHTML=`<p class="err">${esc(e.message||e)}</p>`}
@@ -89,7 +91,18 @@ async function play(ep,title){
 async function resolve(server){
   const stage=document.getElementById('stage');
   const j=await api('/api/resolve?ep='+encodeURIComponent(curEp.url)+(server?'&server='+encodeURIComponent(server):''));
-  curServers=j.servers||[];
+  curServers=j.servers||[];curServer=j.server||server||'';
+  if(curServer&&triedServers.indexOf(curServer)<0)triedServers.push(curServer);
+  // CDN chặn IP máy chủ (KKPhim): manifest qua máy chủ lỗi thì tự chuyển
+  // sang máy chủ nhúng nếu có, thay vì để trình phát kẹt 0:00.
+  if(j.mode==='hls'&&j.manifestToken){
+    let ok=false;
+    try{const r=await fetch('/api/manifest?token='+encodeURIComponent(j.manifestToken));ok=r.ok;if(r.body&&r.body.cancel)r.body.cancel().catch(()=>{})}catch(e){}
+    if(!ok){
+      const emb=curServers.find(s=>s.type&&s.type.indexOf('embed')>=0&&triedServers.indexOf(s.type)<0);
+      if(emb){stage.innerHTML='<p class="muted">Máy chủ phát chính bị nguồn chặn, đang chuyển sang trình phát nhúng…</p>';return resolve(emb.type)}
+    }
+  }
   const start=Math.floor(Number(localStorage.getItem(posKey(curEp.url))||0));
   let inner='';
   if(j.mode==='hls'){
@@ -98,8 +111,8 @@ async function resolve(server){
   }else if(j.mode==='file'){
     inner=`<video id="player" controls autoplay playsinline src="${esc(j.url)}"></video>`;
   }else if(j.mode==='embed'){
-    inner=`<iframe id="player" allow="autoplay; fullscreen; encrypted-media" allowfullscreen src="/player/embed?token=${j.embedToken}"></iframe>
-           <div class="row"><a href=\"${esc(safeUrl(j.embedUrl))}\" target="_blank" rel="noopener"><button>Mở trình phát ở tab mới</button></a></div>`;
+    inner=`<iframe id="player" sandbox="allow-scripts allow-presentation" allow="autoplay; fullscreen; encrypted-media" allowfullscreen src="/player/embed?token=${j.embedToken}"></iframe>
+           <div class="row"><a href=\"${esc(safeUrl(j.epUrl||j.embedUrl))}\" target="_blank" rel="noopener"><button>Mở trang tập gốc ở tab mới</button></a></div>`;
   }else{
     inner=`<div class="row"><a href=\"${esc(safeUrl(j.url))}\" target="_blank" rel="noopener"><button>Mở trang tập ở tab mới</button></a></div>
            <p class="muted">Nguồn này chỉ có trình phát trên trang của nó.</p>`;
@@ -122,12 +135,18 @@ function showHistory(){
 }
 window.addEventListener('message',e=>{
   if(e.origin!==location.origin)return;
+  const pf=document.getElementById('player');
+  if(!pf||e.source!==pf.contentWindow)return;
   const m=e.data;
   if(m&&m.mtv==='state'&&curEp&&m.time>5){
     clearTimeout(saveTimer);
     saveTimer=setTimeout(()=>localStorage.setItem(posKey(curEp.url),String(Math.floor(m.time))),1000);
   }
   if(m&&m.mtv==='ended'&&curEp)localStorage.removeItem(posKey(curEp.url));
+  if(m&&m.mtv==='error'&&curEp){
+    const next=curServers.find(s=>s.type&&triedServers.indexOf(s.type)<0);
+    if(next){const stage=document.getElementById('stage');if(stage)stage.innerHTML='<p class="muted">Máy chủ phát này lỗi, đang chuyển máy chủ khác…</p>';resolve(next.type).catch(e=>{const st=document.getElementById('stage');if(st)st.innerHTML='<p class="err">'+esc(e.message||e)+'</p>'})}
+  }
 });
 (async()=>{
   try{

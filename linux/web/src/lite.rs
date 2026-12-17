@@ -47,8 +47,8 @@ fn page(title: &str, body: &str) -> Html<String> {
 body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#111;color:#eee;margin:0;padding:10px}}\
 a{{color:#ffb26b;text-decoration:none}}h1{{font-size:20px}}h2{{font-size:16px;margin:18px 0 8px}}\
 .grid{{overflow:hidden}}.card{{float:left;width:31%;margin:1%;background:#1d1d1d;border-radius:8px;overflow:hidden}}\
-.card img{{width:100%;height:150px;object-fit:cover;display:block;background:#333}}\
-.card .t{{padding:6px;font-size:13px;height:34px;overflow:hidden}}\
+.card img{{width:100%;height:44vw;max-height:340px;object-fit:cover;object-position:center top;display:block;background:#333}}\
+.card .t{{padding:6px;font-size:13px;min-height:34px;overflow:hidden}}\
 input[type=text]{{width:70%;padding:9px;font-size:16px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}}\
 input[type=submit]{{padding:9px 14px;font-size:16px;border-radius:6px;border:0;background:#ea580c;color:#fff}}\
 .ep{{display:inline-block;margin:4px;padding:8px 12px;background:#262626;border-radius:6px}}\
@@ -132,7 +132,8 @@ pub async fn lite_search(State(app): State<App>, Query(q): Query<Q>) -> Html<Str
         Err(e) => return err_page(&e.1),
     };
     match cbtv::site::search_all(&query).await {
-        Ok(page_data) => {
+        Ok(mut page_data) => {
+            super::filter_search(&mut page_data, &query);
             let mut body = format!("<h1>Kết quả: {}</h1>", esc(&query));
             let mut films: Vec<&Film> = page_data.films.iter().collect();
             for s in &page_data.sections {
@@ -213,7 +214,7 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
     if src.page_only() || want == EpisodeSource::PAGE_SERVER {
         body.push_str(&format!(
             "<p class=\"warn\">Nguồn này chỉ có trình phát của trang gốc, có thể kèm quảng cáo.</p>\
-<iframe src=\"{}\" sandbox=\"allow-scripts allow-same-origin allow-presentation\" allow=\"autoplay; fullscreen; encrypted-media\" referrerpolicy=\"no-referrer\" allowfullscreen></iframe>",
+<iframe src=\"{}\" sandbox=\"allow-scripts allow-presentation\" allow=\"autoplay; fullscreen; encrypted-media\" referrerpolicy=\"no-referrer\" allowfullscreen></iframe>",
             esc(&ep)
         ));
         return page("Xem phim", &body);
@@ -261,10 +262,15 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
     } else if is_hls {
         body.push_str(&format!("<video controls playsinline webkit-playsinline preload=\"metadata\" referrerpolicy=\"no-referrer\" src=\"{}\"></video>", esc(&video.url)));
     } else {
+        // Qua /player/embed (token): nguồn khóa Referer như streamfree được
+        // máy chủ tải hộ; sandbox không allow-same-origin để mã nguồn không
+        // chạm được phiên MTV.
+        let tok = app.issue(&video.url, &ep, "embed");
         body.push_str(&format!(
-            "<p class=\"note\">Nguồn nhúng, có thể kèm quảng cáo của trang gốc.</p>\
-<iframe src=\"{}\" sandbox=\"allow-scripts allow-same-origin allow-presentation\" allow=\"autoplay; fullscreen; encrypted-media\" referrerpolicy=\"no-referrer\" allowfullscreen></iframe>",
-            esc(&video.url)
+            "<p class=\"note\">Nguồn nhúng, có thể kèm quảng cáo của trang gốc. Không phát được? <a href=\"{}\" target=\"_blank\" rel=\"noopener\">Mở trang tập gốc</a>.</p>\
+<iframe src=\"/player/embed?token={}\" sandbox=\"allow-scripts allow-presentation\" allow=\"autoplay; fullscreen; encrypted-media\" referrerpolicy=\"no-referrer\" allowfullscreen></iframe>",
+            esc(&ep),
+            tok
         ));
     }
     page("Xem phim", &body)

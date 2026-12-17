@@ -40,4 +40,15 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', hook);
   else hook();
   setInterval(hook, 1000);
+  // Báo lỗi phát hẳn về SPA cha để tự chuyển máy chủ phát khác.
+  var errSent = false;
+  setInterval(function () {
+    if (errSent || !window.__chimtoErr) return;
+    var v = video();
+    if (v && v.currentTime > 3) return; // đang xem được thì không chuyển
+    errSent = true;
+    try {
+      window.parent.postMessage({ mtv: 'error', detail: String(window.__chimtoErr) }, location.origin);
+    } catch (e) {}
+  }, 1000);
 })();

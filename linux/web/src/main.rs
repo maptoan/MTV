@@ -86,7 +86,8 @@ impl App {
             }
         }
         let tok = now_token();
-        m.insert(tok.clone(), TokenEntry { url: url.into(), referer: referer.into(), kind, exp: Instant::now() + TOKEN_TTL, created: Instant::now() });
+        let ttl = if kind == "embed" { Duration::from_secs(30 * 60) } else { TOKEN_TTL };
+        m.insert(tok.clone(), TokenEntry { url: url.into(), referer: referer.into(), kind, exp: Instant::now() + ttl, created: Instant::now() });
         tok
     }
     fn lookup(&self, tok: &str, kind: &str) -> Option<TokenEntry> {
@@ -382,19 +383,56 @@ async fn api_home(State(app): State<App>) -> ApiResult<Json<Value>> {
     Ok(Json(v))
 }
 
+/// Bỏ dấu tiếng Việt + hạ chữ thường, để đối chiếu từ khóa với tiêu đề/slug.
+fn fold_text(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'à' | 'á' | 'ả' | 'ã' | 'ạ' | 'ă' | 'ằ' | 'ắ' | 'ẳ' | 'ẵ' | 'ặ' | 'â' | 'ầ' | 'ấ' | 'ẩ' | 'ẫ' | 'ậ' | 'À' | 'Á' | 'Ả' | 'Ã' | 'Ạ' | 'Ă' | 'Ằ' | 'Ắ' | 'Ẳ' | 'Ẵ' | 'Ặ' | 'Â' | 'Ầ' | 'Ấ' | 'Ẩ' | 'Ẫ' | 'Ậ' => 'a',
+            'è' | 'é' | 'ẻ' | 'ẽ' | 'ẹ' | 'ê' | 'ề' | 'ế' | 'ể' | 'ễ' | 'ệ' | 'È' | 'É' | 'Ẻ' | 'Ẽ' | 'Ẹ' | 'Ê' | 'Ề' | 'Ế' | 'Ể' | 'Ễ' | 'Ệ' => 'e',
+            'ì' | 'í' | 'ỉ' | 'ĩ' | 'ị' | 'Ì' | 'Í' | 'Ỉ' | 'Ĩ' | 'Ị' => 'i',
+            'ò' | 'ó' | 'ỏ' | 'õ' | 'ọ' | 'ô' | 'ồ' | 'ố' | 'ổ' | 'ỗ' | 'ộ' | 'ơ' | 'ờ' | 'ớ' | 'ở' | 'ỡ' | 'ợ' | 'Ò' | 'Ó' | 'Ỏ' | 'Õ' | 'Ọ' | 'Ô' | 'Ồ' | 'Ố' | 'Ổ' | 'Ỗ' | 'Ộ' | 'Ơ' | 'Ờ' | 'Ớ' | 'Ở' | 'Ỡ' | 'Ợ' => 'o',
+            'ù' | 'ú' | 'ủ' | 'ũ' | 'ụ' | 'ư' | 'ừ' | 'ứ' | 'ử' | 'ữ' | 'ự' | 'Ù' | 'Ú' | 'Ủ' | 'Ũ' | 'Ụ' | 'Ư' | 'Ừ' | 'Ứ' | 'Ử' | 'Ữ' | 'Ự' => 'u',
+            'ỳ' | 'ý' | 'ỷ' | 'ỹ' | 'ỵ' | 'Ỳ' | 'Ý' | 'Ỷ' | 'Ỹ' | 'Ỵ' => 'y',
+            'đ' | 'Đ' => 'd',
+            c => c.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+/// Một số nguồn (yanhh3d/phimmois) không có kết quả thì trả danh sách phim mới
+/// không liên quan. Lọc bỏ: mọi từ khóa (từ 2 ký tự) phải có trong tiêu đề
+/// hoặc slug URL. Truy vấn toàn từ ngắn thì giữ nguyên kết quả nguồn.
+pub fn filter_search(page: &mut FilmPage, query: &str) {
+    let folded = fold_text(query);
+    let tokens: Vec<&str> = folded.split(|c: char| !c.is_alphanumeric()).filter(|t| t.len() >= 2).collect();
+    if tokens.is_empty() {
+        return;
+    }
+    let keep = |f: &Film| {
+        let hay = format!("{} {}", fold_text(&f.title), fold_text(&f.url));
+        tokens.iter().all(|t| hay.contains(t))
+    };
+    page.films.retain(&keep);
+    for s in &mut page.sections {
+        s.films.retain(&keep);
+    }
+    page.sections.retain(|s| !s.films.is_empty());
+}
+
 async fn api_search(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<Value>> {
     let query = q.q.unwrap_or_default();
     if query.trim().is_empty() || query.len() > 200 {
         return Err(ApiErr::bad("Từ khóa không hợp lệ"));
     }
     let _p = app.permit().await?;
-    let page = match q.site.as_deref() {
+    let mut page = match q.site.as_deref() {
         Some(s) if !s.is_empty() => {
             let s = check_user_url(s)?;
             cbtv::site::search(&query, Some(&s)).await?
         }
         _ => cbtv::site::search_all(&query).await?,
     };
+    filter_search(&mut page, &query);
     Ok(Json(serde_json::to_value(page).unwrap_or(json!({}))))
 }
 
@@ -455,7 +493,7 @@ async fn api_resolve(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Js
     } else {
         let tok = app.issue(&video.url, &ep, "embed");
         Ok(Json(json!({
-            "mode": "embed", "embedToken": tok, "embedUrl": video.url,
+            "mode": "embed", "embedToken": tok, "embedUrl": video.url, "epUrl": ep,
             "servers": src.servers, "server": server.map(|s| s.kind)
         })))
     }
@@ -528,10 +566,83 @@ async fn player_hls(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Htm
     Ok(Html(html))
 }
 
+fn strip_tag(html: &str, tag: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    let needle = format!("<{tag}");
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    let mut rest_lower = lower.as_str();
+    while let Some(i) = rest_lower.find(&needle) {
+        out.push_str(&rest[..i]);
+        match rest[i..].find('>') {
+            Some(j) => {
+                rest = &rest[i + j + 1..];
+                rest_lower = &rest_lower[i + j + 1..];
+            }
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_meta_refresh(html: &str) -> String {
+    let lower = html.to_ascii_lowercase();
+    if !lower.contains("http-equiv") || !lower.contains("refresh") {
+        return html.to_string();
+    }
+    // Chỉ gỡ thẻ meta có refresh: quét từng <meta ...> và kiểm tra nội dung.
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    loop {
+        let rl = rest.to_ascii_lowercase();
+        let Some(i) = rl.find("<meta") else { break };
+        let Some(j) = rest[i..].find('>') else { break };
+        let tag = &rest[i..i + j + 1];
+        out.push_str(&rest[..i]);
+        if !tag.to_ascii_lowercase().contains("refresh") {
+            out.push_str(tag);
+        }
+        rest = &rest[i + j + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
 async fn player_embed(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Html<String>> {
     let e = app
         .lookup(q.token.as_deref().unwrap_or(""), "embed")
         .ok_or_else(|| ApiErr::new(StatusCode::FORBIDDEN, "Token không hợp lệ hoặc đã hết hạn"))?;
+    // streamfree.vip khóa Referer theo trang nguồn: iframe thẳng từ tên miền MTV
+    // bị 400. Máy chủ tải HTML trình phát với Referer trang tập rồi phục vụ lại
+    // cùng origin (chèn <base> để tài nguyên tương đối vẫn về streamfree);
+    // iframe phía trang cha dùng sandbox không allow-same-origin nên mã của
+    // nguồn không chạm được phiên/lịch sử MTV.
+    let host = cbtv::site::host_of(&e.url).unwrap_or_default();
+    if host.ends_with("streamfree.vip") {
+        let _p = app.meta_permit().await?;
+        if let Ok((final_url, body, _ct)) = fetch_pinned(&e.url, &e.referer).await {
+            let html = String::from_utf8_lossy(&body).to_string();
+            if html.contains("<head") && html.len() < 512 * 1024 {
+                let base = url::Url::parse(&final_url)
+                    .map(|u| u.origin().ascii_serialization())
+                    .unwrap_or_else(|_| "https://streamfree.vip".into());
+                let html = strip_tag(&html, "base");
+                let html = strip_meta_refresh(&html);
+                let out = html.replacen("<head>", &format!("<head><base href=\"{base}/\">"), 1);
+                let out = if out == html {
+                    html.replacen("<head ", &format!("<head><base href=\"{base}/\"><x "), 1)
+                } else {
+                    out
+                };
+                return Ok(Html(out));
+            }
+        }
+        // Tải hộ thất bại: rơi về iframe thẳng như cũ (có thể bị khóa Referer).
+    }
     let esc = e.url.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
     Ok(Html(PLAYER_HTML.replace("{{SRC}}", &esc)))
 }
@@ -597,8 +708,12 @@ async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) 
     }
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        if path.starts_with("/lite") {
-            "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src https:; media-src 'self' https:; frame-src https:; connect-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'"
+        if path.starts_with("/player/embed") {
+            // Trang trình phát nhúng tải hộ (streamfree): mã nguồn chạy trong
+            // iframe sandbox opaque-origin phía trang cha.
+            "sandbox allow-scripts; default-src 'self' https: data: blob:; script-src 'self' https: 'unsafe-inline' 'unsafe-eval'; style-src 'self' https: 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; connect-src 'self' https:; frame-src https:; worker-src 'self' blob:; base-uri https:; frame-ancestors 'self'; object-src 'none'"
+        } else if path.starts_with("/lite") {
+            "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src https:; media-src 'self' https:; frame-src https: 'self'; connect-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'"
         } else {
             "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; media-src 'self' https: http: blob:; connect-src 'self' https: http:; frame-src 'self' https: http:; frame-ancestors 'self'; worker-src 'self' blob:"
         }
@@ -704,6 +819,32 @@ mod tests {
         assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/plain; charset=utf-8");
         let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
         assert_eq!(&body[..], b"User-agent: *\nDisallow: /\n");
+    }
+
+    #[test]
+    fn search_filter_drops_unrelated() {
+        let mut page = FilmPage {
+            films: vec![],
+            next_url: None,
+            sections: vec![
+                FilmSection { title: "yanhh3d".into(), films: vec![Film::new("https://yanhh3d.ee/tien-nghich", "Tiên Nghịch", None, None)] },
+                FilmSection { title: "kkphim".into(), films: vec![Film::new("https://www.kkphim.com/phim/sieu-nhan-krrish-3", "Siêu Nhân Krrish 3", None, None)] },
+            ],
+            skipped_hosts: vec![],
+        };
+        filter_search(&mut page, "Krrish");
+        assert_eq!(page.sections.len(), 1);
+        assert_eq!(page.sections[0].films[0].title, "Siêu Nhân Krrish 3");
+        let mut page2 = FilmPage {
+            films: vec![Film::new("https://yanhh3d.ee/tien-nghich", "Tiên Nghịch", None, None)],
+            next_url: None,
+            sections: vec![],
+            skipped_hosts: vec![],
+        };
+        filter_search(&mut page2, "tien nghich");
+        assert_eq!(page2.films.len(), 1);
+        filter_search(&mut page2, "xyzqqq123khongco");
+        assert!(page2.films.is_empty());
     }
 
     #[test]
