@@ -300,7 +300,7 @@ pub async fn download(rel: &Release, progress: impl Fn(f64) + Send + Sync) -> Re
     let out = match out {
         Ok(o) => o,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Error::app(format!("Máy này không có dpkg (không phải Ubuntu / Debian) — tải bản mới ở {RELEASES_PAGE}.")))
+            return Err(Error::app("Máy này không có dpkg (không phải Ubuntu / Debian) — tải bản mới bằng trình duyệt.".to_string()))
         }
         Err(e) => return Err(e.into()),
     };

@@ -296,20 +296,12 @@ impl SettingsPage {
         h.set_margin_top(px(26.0));
         b.add(&h);
         b.add(&ui::dim(&format!("MTV cho Linux — bản {}", cbtv::update_check::current_version())));
-        b.add(&ui::row(&[ui::pill(&format!("Cài lên tivi / mời bạn bè — mã Downloader {}", cbtv::invite::CODE), || {
-            app().push(super::invite::new())
+        b.add(&ui::row(&[ui::pill("Miễn trừ trách nhiệm & quyền riêng tư", || {
+            ui::local(async {
+                crate::startup::show_disclaimer(false).await;
+            });
         })
         .upcast()]));
-        b.add(&ui::row(&[
-            ui::pill("Báo lỗi / góp ý: github.com/maptoan/MTV/issues", || ui::open_browser("https://github.com/maptoan/MTV/issues")).upcast(),
-            ui::pill("Miễn trừ trách nhiệm & quyền riêng tư", || {
-                ui::local(async {
-                    crate::startup::show_disclaimer(false).await;
-                });
-            })
-            .upcast(),
-            ui::pill("Trang phát hành", || ui::open_browser(cbtv::update_check::RELEASES_PAGE)).upcast(),
-        ]));
         let d = ui::dim(&format!("Dữ liệu của app: {}", prefs::data_dir().display()));
         d.set_margin_top(px(6.0));
         b.add(&d);

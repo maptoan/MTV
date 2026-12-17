@@ -458,34 +458,13 @@
 
         <TextView
             style="@style/SettingsLabel"
-            android:text="Liên hệ" />
-
-        <!-- Mã Downloader + mã QR để người quen cài app lên tivi của họ (InviteActivity); chữ đặt trong SettingsActivity -->
-        <TextView
-            android:id="@+id/btnInvite"
-            style="@style/TvButton"
-            android:layout_marginTop="8dp" />
-
-        <!-- Nút (không phải chữ thường) để remote đi tới được và màn hình cuộn xuống tới mục này -->
-        <TextView
-            android:id="@+id/btnContact"
-            style="@style/TvButton"
-            android:layout_marginTop="8dp"
-            android:text="Báo lỗi / góp ý: github.com/maptoan/MTV/issues" />
+            android:text="Giới thiệu" />
 
         <TextView
             android:id="@+id/btnDisclaimer"
             style="@style/TvButton"
             android:layout_marginTop="8dp"
             android:text="Miễn trừ trách nhiệm &amp; quyền riêng tư" />
-
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Góp ý, báo lỗi, hỏi đáp: mở trang github.com/maptoan/MTV/issues."
-            android:textColor="@color/text_dim"
-            android:textSize="14sp" />
 
         <TextView
             android:id="@+id/about"

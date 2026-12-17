@@ -428,13 +428,8 @@ public sealed class SettingsPage : Page
 
         Body.Children.Add(Ui.Header("Giới thiệu", new Thickness(0, 26, 0, 10)));
         Body.Children.Add(Ui.Dim($"MTV cho Windows — bản {UpdateCheck.CurrentVersion}", 15));
-        // Mã Downloader để cài bản TV lên tivi của mình / của người quen (InvitePage)
         Body.Children.Add(Ui.Row(
-            Ui.Pill($"Cài lên tivi / mời bạn bè — mã Downloader {Invite.Code}", () => Main.Push(new InvitePage()))));
-        Body.Children.Add(Ui.Row(
-            Ui.Pill("Báo lỗi / góp ý: github.com/maptoan/MTV/issues", () => Ui.OpenBrowser("https://github.com/maptoan/MTV/issues")),
-            Ui.Pill("Miễn trừ trách nhiệm & quyền riêng tư", () => _ = Main.ShowDisclaimer(false)),
-            Ui.Pill("Trang phát hành", () => Ui.OpenBrowser(UpdateCheck.ReleasesPage))));
+            Ui.Pill("Miễn trừ trách nhiệm & quyền riêng tư", () => _ = Main.ShowDisclaimer(false))));
         Body.Children.Add(Ui.Dim($"Dữ liệu của app: {Prefs.DataDir}", 13, new Thickness(0, 6, 0, 0)));
     }
 }

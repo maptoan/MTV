@@ -3,15 +3,15 @@ import Foundation
 /// Miễn trừ trách nhiệm & quyền riêng tư — cùng nội dung với bản TV (Disclaimer.kt), Windows (Disclaimer.cs) và README (mục
 /// «Miễn trừ trách nhiệm»). Sửa nội dung đáng kể thì tăng `version`: mọi máy hiện lại màn «Trước khi bắt đầu» một lần.
 enum Disclaimer {
-    static let version = 1
+    static let version = 2
     static let title = "Miễn trừ trách nhiệm & quyền riêng tư"
-    static let date = "11/2026"
+    static let date = "12/2026"
 
     static let sections: [(title: String, body: String)] = [
         ("1. App chỉ là trình xem",
          "MTV là ứng dụng miễn phí giúp xem các trang phim công khai trên Internet bằng remote hoặc màn hình cảm ứng. App không lưu trữ, không tải lên, không sở hữu và không phát tán phim, hình ảnh hay phụ đề nào. Mọi nội dung do các trang web bên thứ ba cung cấp và nằm trên máy chủ của họ."),
         ("2. Bản quyền thuộc chủ sở hữu",
-         "Tên phim, hình ảnh, video và nhãn hiệu thuộc về chủ sở hữu hợp pháp. MTV không liên kết với, không được tài trợ hay bảo trợ bởi trang web, hãng phim hay nhà phát hành nào. Chủ sở hữu muốn app ngừng hỗ trợ một trang, xin liên hệ ở mục 9."),
+         "Tên phim, hình ảnh, video và nhãn hiệu thuộc về chủ sở hữu hợp pháp. MTV không liên kết với, không được tài trợ hay bảo trợ bởi trang web, hãng phim hay nhà phát hành nào. Chủ sở hữu có thể yêu cầu app ngừng hỗ trợ một trang."),
         ("3. Người dùng tự chịu trách nhiệm",
          "Bạn tự chọn trang để xem và tự tuân thủ pháp luật về bản quyền, sử dụng Internet nơi bạn sinh sống. Khi có thể, hãy ủng hộ nhà sản xuất bằng cách xem trên nền tảng chính thức."),
         ("4. Trang bên thứ ba",
@@ -24,8 +24,8 @@ enum Disclaimer {
          "App được cung cấp miễn phí, «nguyên trạng», không kèm bảo đảm nào. Trang phim có thể đổi, ngừng hoạt động hoặc bị chặn bất cứ lúc nào. Ở mức tối đa pháp luật cho phép, nhà phát triển không chịu trách nhiệm cho thiệt hại phát sinh từ việc dùng app."),
         ("8. Trẻ em",
          "Hồ sơ trẻ em và giới hạn giờ xem chỉ hỗ trợ cha mẹ, không thay thế sự giám sát của người lớn. Nội dung từ trang bên thứ ba có thể không phù hợp với trẻ."),
-        ("9. Liên hệ",
-         "Góp ý, báo lỗi hoặc yêu cầu về bản quyền: https://github.com/maptoan/MTV/issues."),
+        ("9. Giấy phép",
+         "MTV là phần mềm mã nguồn mở, phát hành theo giấy phép GNU GPL-3.0. App được cung cấp không kèm bảo đảm; xem mục 7."),
     ]
 
     static let consent = "Tiếp tục sử dụng app nghĩa là bạn đồng ý với các điều trên."

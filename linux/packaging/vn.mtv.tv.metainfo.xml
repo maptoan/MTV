@@ -11,6 +11,5 @@
     <p>App chỉ là trình xem: không lưu trữ hay phát tán phim; mọi nội dung thuộc các trang web bên thứ ba.</p>
   </description>
   <launchable type="desktop-id">vn.mtv.tv.desktop</launchable>
-  <url type="homepage">https://github.com/maptoan/MTV</url>
   <content_rating type="oars-1.1" />
 </component>

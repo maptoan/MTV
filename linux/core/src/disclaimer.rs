@@ -2,9 +2,9 @@
 //! (Disclaimer.cs) và README (mục «Miễn trừ trách nhiệm»). Sửa nội dung đáng kể thì tăng VERSION: mọi máy hiện lại hộp «Trước khi
 //! bắt đầu» một lần.
 
-pub const VERSION: i64 = 1;
+pub const VERSION: i64 = 2;
 pub const TITLE: &str = "Miễn trừ trách nhiệm & quyền riêng tư";
-pub const DATE: &str = "11/2026";
+pub const DATE: &str = "12/2026";
 
 /// Các mục (tiêu đề, nội dung).
 pub const SECTIONS: &[(&str, &str)] = &[
@@ -20,7 +20,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
         "2. Bản quyền thuộc chủ sở hữu",
         concat!(
             "Tên phim, hình ảnh, video và nhãn hiệu thuộc về chủ sở hữu hợp pháp. MTV không liên kết với, không được tài trợ hay ",
-            "bảo trợ bởi trang web, hãng phim hay nhà phát hành nào. Chủ sở hữu muốn app ngừng hỗ trợ một trang, xin liên hệ ở mục 9.",
+            "bảo trợ bởi trang web, hãng phim hay nhà phát hành nào. Chủ sở hữu có thể yêu cầu app ngừng hỗ trợ một trang.",
         ),
     ),
     (
@@ -69,8 +69,8 @@ pub const SECTIONS: &[(&str, &str)] = &[
         ),
     ),
     (
-        "9. Liên hệ",
-        "Góp ý, báo lỗi hoặc yêu cầu về bản quyền: https://github.com/maptoan/MTV/issues.",
+        "9. Giấy phép",
+        "MTV là phần mềm mã nguồn mở, phát hành theo giấy phép GNU GPL-3.0. App được cung cấp không kèm bảo đảm; xem mục 7.",
     ),
 ];
 
@@ -105,13 +105,13 @@ mod tests {
 
     #[test]
     fn same_text_as_other_platforms() {
-        assert_eq!(VERSION, 1);
+        assert_eq!(VERSION, 2);
         assert_eq!(SECTIONS.len(), 9);
         assert!(SECTIONS.iter().enumerate().all(|(i, (t, b))| t.starts_with(&format!("{}. ", i + 1)) && !b.is_empty()));
-        assert_eq!(SECTIONS[8], ("9. Liên hệ", "Góp ý, báo lỗi hoặc yêu cầu về bản quyền: https://github.com/maptoan/MTV/issues."));
+        assert_eq!(SECTIONS[8], ("9. Giấy phép", "MTV là phần mềm mã nguồn mở, phát hành theo giấy phép GNU GPL-3.0. App được cung cấp không kèm bảo đảm; xem mục 7."));
         // ghép chuỗi không mất dấu cách giữa hai dòng
         assert!(SECTIONS.iter().all(|(_, b)| !b.contains("  ") && b.ends_with('.')));
         assert!(SECTIONS[0].1.contains("màn hình cảm ứng. App không lưu trữ"));
-        assert_eq!(consent_line(), "Tiếp tục sử dụng app nghĩa là bạn đồng ý với các điều trên.  (bản 1 – 11/2026)");
+        assert_eq!(consent_line(), "Tiếp tục sử dụng app nghĩa là bạn đồng ý với các điều trên.  (bản 2 – 12/2026)");
     }
 }
