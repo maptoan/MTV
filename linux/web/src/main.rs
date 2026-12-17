@@ -540,13 +540,20 @@ async fn asset_js(axum::extract::Path(name): axum::extract::Path<String>) -> Api
     Ok(([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=86400")], body).into_response())
 }
 
+async fn robots_txt() -> Response {
+    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], "User-agent: *\nDisallow: /\n").into_response()
+}
+
 // ---------- Middleware: đếm byte + log không query/token ----------
+const X_ROBOTS_TAG: &str = "noindex, nofollow, noarchive";
 const HOST_OK: &[&str] = &["100.74.146.4:8080", "127.0.0.1:8080", "localhost:8080", "oracle-us-exit:8080", "oracle-us-exit.tail69e5d0.ts.net:8443", "oracle-us-exit.tail69e5d0.ts.net", "mtv.toanm.ap.vn"];
 async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) -> Response {
     // Chống DNS-rebinding/drive-by: Host phải đúng tên đã chốt.
     let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
     if !HOST_OK.contains(&host) {
-        return (StatusCode::FORBIDDEN, "Host không được phép").into_response();
+        let mut resp = (StatusCode::FORBIDDEN, "Host không được phép").into_response();
+        resp.headers_mut().insert("x-robots-tag", X_ROBOTS_TAG.parse().unwrap());
+        return resp;
     }
     let method = req.method().clone();
     let path = req.uri().path().to_string();
@@ -558,6 +565,7 @@ async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) 
     parts.headers.insert(header::CONTENT_LENGTH, bytes.len().to_string().parse().unwrap());
     let mut resp = Response::from_parts(parts, axum::body::Body::from(bytes));
     let h = resp.headers_mut();
+    h.insert("x-robots-tag", X_ROBOTS_TAG.parse().unwrap());
     h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
     if path.starts_with("/lite") {
@@ -585,6 +593,7 @@ fn router(app: App) -> Router {
         .route("/lite/film", get(lite::lite_film))
         .route("/lite/watch", get(lite::lite_watch))
         .route("/healthz", get(healthz))
+        .route("/robots.txt", get(robots_txt))
         .route("/api/sites", get(api_sites))
         .route("/api/home", get(api_home))
         .route("/api/search", get(api_search))
@@ -656,6 +665,16 @@ mod tests {
         assert!(check_user_url("http://169.254.169.254/latest/meta-data/").is_err());
         assert!(check_user_url("http://127.0.0.1:22").is_err());
         assert!(check_user_url("https://yanhh3d.ee/phim/x").is_ok());
+    }
+
+    #[tokio::test]
+    async fn noindex() {
+        assert_eq!(X_ROBOTS_TAG, "noindex, nofollow, noarchive");
+        assert!(SPA.contains("<meta name=\"robots\" content=\"noindex,nofollow,noarchive\">"));
+        let resp = robots_txt().await;
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "text/plain; charset=utf-8");
+        let body = axum::body::to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(&body[..], b"User-agent: *\nDisallow: /\n");
     }
 
     #[test]
