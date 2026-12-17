@@ -539,7 +539,7 @@ async fn asset_js(axum::extract::Path(name): axum::extract::Path<String>) -> Api
 }
 
 // ---------- Middleware: đếm byte + log không query/token ----------
-const HOST_OK: &[&str] = &["100.74.146.4:8080", "127.0.0.1:8080", "localhost:8080", "oracle-us-exit:8080", "oracle-us-exit.tail69e5d0.ts.net:8443", "oracle-us-exit.tail69e5d0.ts.net"];
+const HOST_OK: &[&str] = &["100.74.146.4:8080", "127.0.0.1:8080", "localhost:8080", "oracle-us-exit:8080", "oracle-us-exit.tail69e5d0.ts.net:8443", "oracle-us-exit.tail69e5d0.ts.net", "mtv.toanm.ap.vn"];
 async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) -> Response {
     // Chống DNS-rebinding/drive-by: Host phải đúng tên đã chốt.
     let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
