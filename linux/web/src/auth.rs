@@ -431,14 +431,26 @@ fn safe_next(next: Option<&str>) -> String {
     }
 }
 
+fn origin_host(o: &str) -> String {
+    // Origin chuẩn là scheme://host[:port], nhưng một số trình duyệt/proxy
+    // gửi kèm cổng mặc định hoặc dấu / cuối. Chuẩn hoá trước khi so host.
+    let rest = o.trim().split("://").nth(1).unwrap_or("");
+    let authority = rest.split('/').next().unwrap_or("");
+    let host = authority
+        .strip_suffix(":443")
+        .or_else(|| authority.strip_suffix(":80"))
+        .unwrap_or(authority);
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
 fn origin_ok(headers: &axum::http::HeaderMap) -> bool {
     // Form xuyên trang: Origin (nếu trình duyệt gửi) phải đúng hostname công cộng
     // hoặc host nội bộ đã chốt. Safari iOS 12 gửi Origin cho POST form.
     match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         None => true,
         Some(o) => {
-            let host = o.split("://").nth(1).unwrap_or("");
-            host == PUBLIC_HOST || HOST_OK.contains(&host)
+            let host = origin_host(o);
+            host == PUBLIC_HOST || HOST_OK.contains(&host.as_str())
         }
     }
 }
@@ -771,7 +783,12 @@ pub async fn setup_post(State(app): State<App>, headers: axum::http::HeaderMap, 
         }
         Some(true) => {}
     }
-    if !origin_ok(&headers) {
+    // Token 64 hex trong form là bí mật năng lực: trang lạ không biết token
+    // nên không giả mạo POST được. Một số trình duyệt gửi Origin: null cho
+    // form này; chấp nhận null/thiếu Origin, chỉ chặn Origin host lạ rõ ràng.
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::trim);
+    if !matches!(origin, None | Some("null")) && !origin_ok(&headers) {
+        eprintln!("auth: setup-mail Origin lạ bị chặn: host={}", origin_host(origin.unwrap_or("")));
         return setup_resp(StatusCode::FORBIDDEN, Html("Không được phép".into()));
     }
     if !setup_rate_ok(&app.auth, &client_ip(&headers)) {
@@ -911,6 +928,25 @@ mod tests {
         assert_eq!(safe_next(Some("/x\r\nSet-Cookie: y")), "/");
         assert_eq!(safe_next(Some("https://evil.example")), "/");
         assert_eq!(safe_next(None), "/");
+    }
+
+    #[test]
+    fn origin_public_host_variants() {
+        let check = |o: Option<&str>| {
+            let mut h = axum::http::HeaderMap::new();
+            if let Some(o) = o {
+                h.insert(header::ORIGIN, o.parse().unwrap());
+            }
+            origin_ok(&h)
+        };
+        assert!(check(Some("https://mtv.toanm.ap.vn")));
+        assert!(check(Some("https://mtv.toanm.ap.vn:443")));
+        assert!(check(Some("https://mtv.toanm.ap.vn/")));
+        assert!(check(Some("http://100.74.146.4:8080")));
+        assert!(check(None));
+        assert!(!check(Some("https://evil.example")));
+        assert!(!check(Some("https://mtv.toanm.ap.vn.evil.example")));
+        assert_eq!(origin_host("null"), "");
     }
 
     #[test]
