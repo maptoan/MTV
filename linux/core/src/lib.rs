@@ -30,7 +30,6 @@ pub mod sync_data;
 pub mod sync_service;
 pub mod watch_limit;
 pub mod update_check;
-pub mod invite;
 pub mod disclaimer;
 pub mod media_proxy;
 pub mod web_fetch;

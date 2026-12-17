@@ -74,11 +74,6 @@
             android:screenOrientation="sensorLandscape" />
 
         <activity
-            android:name=".InviteActivity"
-            android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
-            android:screenOrientation="sensorLandscape" />
-
-        <activity
             android:name=".SettingsActivity"
             android:configChanges="keyboard|keyboardHidden|navigation|orientation|screenSize|screenLayout|smallestScreenSize|uiMode"
             android:screenOrientation="sensorLandscape"

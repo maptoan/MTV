@@ -35,9 +35,9 @@ finally {
 }
 # Trình phát native (Player\NativeVideo.cs): libmpv-2.dll bản LGPL của zhongfly/mpv-winbuild — chốt đúng tệp + SHA-256, tải một
 # lần vào windows\vendor\mpv (không đưa lên git), giải nén bằng 7-Zip. Dự án WPF gói DLL vào .exe.
-$mpvTag = "2026-11-12-fe753a7824"
-$mpvFile = "mpv-dev-lgpl-x86_64-20261112-git-fe753a7824.7z"
-$mpvSha = "9b9f903e08a216d6636280042b98ee20b972a7321735ab3d1710c00881f47dcc"
+$mpvTag = "2026-12-16-af46702b05"
+$mpvFile = "mpv-dev-lgpl-x86_64-20261216-git-af46702b05.7z"
+$mpvSha = "0e91b3e5343075c67d3b2d6be62f140cd579279436ba515f0aae966af8e08122"
 $vendor = Join-Path $here "vendor\mpv"
 $mpvDll = Join-Path $vendor "x\libmpv-2.dll"
 $mpvStamp = Join-Path $vendor "x\nguon.txt"

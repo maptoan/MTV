@@ -4,9 +4,9 @@ namespace ConBangTV.Core;
 /// «Miễn trừ trách nhiệm»). Sửa nội dung đáng kể thì tăng Version: mọi máy hiện lại hộp «Trước khi bắt đầu» một lần.
 public static class Disclaimer
 {
-    public const int Version = 1;
+    public const int Version = 2;
     public const string Title = "Miễn trừ trách nhiệm & quyền riêng tư";
-    public const string Date = "11/2026";
+    public const string Date = "12/2026";
 
     public static readonly (string Title, string Body)[] Sections =
     {
@@ -16,7 +16,7 @@ public static class Disclaimer
             "cung cấp và nằm trên máy chủ của họ."),
         ("2. Bản quyền thuộc chủ sở hữu",
             "Tên phim, hình ảnh, video và nhãn hiệu thuộc về chủ sở hữu hợp pháp. MTV không liên kết với, không được tài trợ hay " +
-            "bảo trợ bởi trang web, hãng phim hay nhà phát hành nào. Chủ sở hữu muốn app ngừng hỗ trợ một trang, xin liên hệ ở mục 9."),
+            "bảo trợ bởi trang web, hãng phim hay nhà phát hành nào. Chủ sở hữu có thể yêu cầu app ngừng hỗ trợ một trang."),
         ("3. Người dùng tự chịu trách nhiệm",
             "Bạn tự chọn trang để xem và tự tuân thủ pháp luật về bản quyền, sử dụng Internet nơi bạn sinh sống. Khi có thể, hãy ủng hộ " +
             "nhà sản xuất bằng cách xem trên nền tảng chính thức."),
@@ -38,7 +38,7 @@ public static class Disclaimer
         ("8. Trẻ em",
             "Hồ sơ trẻ em và giới hạn giờ xem chỉ hỗ trợ cha mẹ, không thay thế sự giám sát của người lớn. Nội dung từ trang bên thứ ba " +
             "có thể không phù hợp với trẻ."),
-        ("9. Liên hệ", "Góp ý, báo lỗi hoặc yêu cầu về bản quyền: https://github.com/maptoan/MTV/issues."),
+        ("9. Giấy phép", "MTV là phần mềm mã nguồn mở, phát hành theo giấy phép GNU GPL-3.0. App được cung cấp không kèm bảo đảm; xem mục 7."),
     };
 
     public const string Consent = "Tiếp tục sử dụng app nghĩa là bạn đồng ý với các điều trên.";
