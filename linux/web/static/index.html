@@ -132,7 +132,7 @@ window.addEventListener('message',e=>{
     const sel=document.getElementById('site');
     for(const s of j.sites){const o=document.createElement('option');o.value=s.url;o.textContent=s.name+(s.resting?' (đang nghỉ)':'');sel.appendChild(o)}
   }catch(e){}
-  if(location.protocol==='http:')document.querySelector('header').insertAdjacentHTML('beforeend','<a href="https://oracle-us-exit.tail69e5d0.ts.net" style="color:#fb923c;font-size:13px">Mở bản HTTPS để giữ lịch sử</a>');
+  if(location.protocol==='http:')document.querySelector('header').insertAdjacentHTML('beforeend','<a href="https://oracle-us-exit.tail69e5d0.ts.net:8443" style="color:#fb923c;font-size:13px">Mở bản HTTPS để giữ lịch sử</a>');
   home();
 })();
 </script>

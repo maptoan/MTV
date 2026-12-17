@@ -178,11 +178,27 @@ async fn fetch_pinned(start: &str, referer: &str) -> ApiResult<(String, Vec<u8>,
             builder = builder.resolve(&host, addrs[0]);
         }
         let client = builder.build().map_err(|_| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, "Lỗi máy khách HTTP"))?;
-        let mut req = client.get(u.clone());
-        if !referer.is_empty() {
-            req = req.header(header::REFERER, referer);
+        // Một số CDN (KKPhim/dexter) trả 404 theo Referer: thử lần lượt Referer tập phim,
+        // không Referer, rồi Origin của trang tập.
+        let mut resp = None;
+        for variant in 0..3 {
+            let mut req = client.get(u.clone());
+            if variant == 0 && !referer.is_empty() {
+                req = req.header(header::REFERER, referer);
+            }
+            if variant == 2 {
+                if let Ok(r) = url::Url::parse(referer) {
+                    req = req.header(header::ORIGIN, r.origin().ascii_serialization());
+                }
+            }
+            let r = req.send().await.map_err(|_| ApiErr::new(StatusCode::BAD_GATEWAY, "Không tải được từ nguồn"))?;
+            let code = r.status().as_u16();
+            resp = Some(r);
+            if code != 403 && code != 404 {
+                break;
+            }
         }
-        let resp = req.send().await.map_err(|_| ApiErr::new(StatusCode::BAD_GATEWAY, "Không tải được từ nguồn"))?;
+        let resp = resp.unwrap();
         let status = resp.status();
         if status.is_redirection() {
             let loc = resp
@@ -311,6 +327,7 @@ struct Q {
     start: Option<i64>,
     full: Option<String>,
     sub: Option<String>,
+    direct: Option<String>,
 }
 
 async fn healthz(State(app): State<App>) -> Json<Value> {
@@ -476,9 +493,10 @@ fn js_str(s: &str) -> String {
 
 async fn player_hls(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Html<String>> {
     let tok = q.token.clone().unwrap_or_default();
-    if app.lookup(&tok, "manifest").is_none() {
-        return Err(ApiErr::new(StatusCode::FORBIDDEN, "Token không hợp lệ hoặc đã hết hạn"));
-    }
+    let entry = app.lookup(&tok, "manifest").ok_or_else(|| ApiErr::new(StatusCode::FORBIDDEN, "Token không hợp lệ hoặc đã hết hạn"))?;
+    // direct=1: CDN chặn IP máy chủ (KKPhim/dexter 404 từ Ashburn) -> trình duyệt
+    // người dùng tải manifest thẳng từ CDN (Safari native không cần CORS).
+    let src = if q.direct.as_deref() == Some("1") { entry.url.clone() } else { format!("/api/manifest?token={tok}") };
     let full = q.full.as_deref() == Some("1");
     let sub = q.sub.clone().unwrap_or_default();
     let subs_json = if sub.is_empty() {
@@ -489,7 +507,7 @@ async fn player_hls(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Htm
     let html = HLS_HTML
         .replace("{{AGENT}}", AGENT_WEB)
         .replace("{{HLSJS}}", if full { "/assets/hls.min.js" } else { "/assets/hls.light.min.js" })
-        .replace("{{SRC}}", &js_str(&format!("/api/manifest?token={tok}")))
+        .replace("{{SRC}}", &js_str(&src))
         .replace("{{SUB}}", "null")
         .replace("{{SUBS}}", &subs_json)
         .replace("{{SUBI}}", if sub.is_empty() { "-1" } else { "0" })

@@ -7,7 +7,7 @@ segment video đi thẳng từ CDN nguồn về trình duyệt, không relay qua
 ## Truy cập (máy phải đăng nhập cùng tailnet)
 
 - HTTP: `http://100.74.146.4:8080` (hoặc `http://oracle-us-exit:8080`)
-- HTTPS: `https://oracle-us-exit.tail69e5d0.ts.net` (`tailscale serve` → `127.0.0.1:8080`)
+- HTTPS: `https://oracle-us-exit.tail69e5d0.ts.net:8443` (`tailscale serve` → `127.0.0.1:8080`)
 
 ## Service
 
@@ -35,7 +35,7 @@ ssh ubuntu@100.74.146.4 'sudo install -m 755 /tmp/mtv-web.new /opt/mtv-web/mtv-w
 
 ```bash
 tailscale serve status
-sudo tailscale serve --bg --https=443 http://127.0.0.1:8080   # bật lại nếu mất
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:8080   # bật lại nếu mất
 sudo tailscale serve reset                                    # rollback HTTPS (HTTP vẫn chạy)
 tailscale status                                              # kiểm exit node oracle-us-exit còn "offers exit node"
 ```
