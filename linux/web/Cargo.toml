@@ -1,0 +1,20 @@
+[package]
+name = "mtv-web"
+description = "MTV webapp (Cách A, chỉ qua Tailscale): axum + conbang-core, video phát thẳng từ CDN"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mtv-web"
+path = "src/main.rs"
+
+[dependencies]
+cbtv = { package = "conbang-core", path = "../core" }
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "macros", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "gzip", "brotli", "deflate", "stream", "http2"] }
+futures = "0.3"

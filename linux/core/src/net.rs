@@ -306,10 +306,82 @@ pub async fn system_resolve(host: &str, port: u16) -> std::io::Result<SocketAddr
         .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "không có địa chỉ"))
 }
 
+// ---- Chặn SSRF cho bản web (mặc định TẮT — bản native không đổi hành vi) ----
+
+static PUBLIC_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Bật chế độ chỉ-kết-nối-IP-công-cộng (mtv-web gọi lúc khởi động): mọi đích sau phân giải DNS
+/// (kể cả từng hop redirect, vì reqwest đi qua cổng SOCKS nội bộ → connect()) phải là IP công cộng.
+pub fn set_public_only(on: bool) {
+    PUBLIC_ONLY.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn public_only() -> bool {
+    PUBLIC_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// IP công cộng thật (không loopback/private/link-local/CGNAT/ULA/multicast/reserved/documentation,
+/// kể cả IPv4-mapped IPv6 ::ffff:a.b.c.d).
+pub fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            !(v.is_private()
+                || v.is_loopback()
+                || v.is_link_local()
+                || v.is_multicast()
+                || v.is_broadcast()
+                || v.is_documentation()
+                || v.is_unspecified()
+                || o[0] == 0
+                || (o[0] == 100 && (64..=127).contains(&o[1])) // CGNAT 100.64/10 (gồm Tailscale)
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0/24
+                || (o[0] == 198 && (o[1] == 18 || o[1] == 19)) // benchmarking 198.18/15
+                || o[0] >= 240)
+        }
+        IpAddr::V6(v) => {
+            if let Some(v4) = v.to_ipv4_mapped() {
+                return is_public_ip(IpAddr::V4(v4));
+            }
+            let seg = v.segments();
+            !(v.is_loopback()
+                || v.is_unspecified()
+                || v.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00 // ULA fc00::/7
+                || (seg[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
+                || (seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
+                || seg[0] < 0x2000) // ngoài global unicast 2000::/3
+        }
+    }
+}
+
+fn guard_host_literal(host: &str) -> Result<()> {
+    if public_only() {
+        if let Ok(ip) = host.trim_matches(|ch| ch == '[' || ch == ']').parse::<IpAddr>() {
+            if !is_public_ip(ip) {
+                return Err(Error::Net(format!("Địa chỉ bị chặn (SSRF guard): {host}")));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn guard_targets(targets: Vec<SocketAddr>) -> Result<Vec<SocketAddr>> {
+    if !public_only() {
+        return Ok(targets);
+    }
+    let kept: Vec<SocketAddr> = targets.into_iter().filter(|a| is_public_ip(a.ip())).collect();
+    if kept.is_empty() {
+        return Err(Error::Net("Địa chỉ bị chặn (SSRF guard)".into()));
+    }
+    Ok(kept)
+}
+
 // ---- Kết nối tới đích theo cài đặt ----
 
 /// Kết nối tới host:port theo cài đặt (thẳng / SOCKS5 / Shadowsocks, DNS mã hoá).
 pub async fn connect(host: &str, port: u16) -> Result<Conn> {
+    guard_host_literal(host)?;
     if let Some(c) = proxy() {
         if uses_proxy(c.sites_only, host) {
             return match socks5_connect(&c, host, port).await {
@@ -361,6 +433,7 @@ pub async fn connect(host: &str, port: u16) -> Result<Conn> {
             Err(_) => (system_resolve_all(host, port).await.map_err(|_| not_found())?, false),
         },
     };
+    let targets = guard_targets(targets)?;
     let s = match connect_any(&targets).await {
         Ok(s) => s,
         // DNS mã hoá: mọi địa chỉ không nhận kết nối → thử địa chỉ DNS của máy (khác địa chỉ đã thử, không phải địa chỉ chặn
@@ -368,7 +441,11 @@ pub async fn connect(host: &str, port: u16) -> Result<Conn> {
         // địa chỉ dùng được
         Err(e) if secure => {
             let rest: Vec<SocketAddr> = match system_resolve_all(host, port).await {
-                Ok(all) if !all.iter().any(|a| crate::doh::blocked(&a.ip())) => all.into_iter().filter(|a| !targets.contains(a)).collect(),
+                Ok(all) if !all.iter().any(|a| crate::doh::blocked(&a.ip())) => all
+                    .into_iter()
+                    .filter(|a| !targets.contains(a))
+                    .filter(|a| !public_only() || is_public_ip(a.ip()))
+                    .collect(),
                 _ => Vec::new(),
             };
             if rest.is_empty() {
@@ -604,5 +681,15 @@ mod connect_tests {
         assert_eq!(s.peer_addr().unwrap(), live.local_addr().unwrap());
         assert!(connect_any(&[dead]).await.is_err());
         assert!(connect_any(&[]).await.is_err());
+    }
+
+    #[test]
+    fn public_ip_guard() {
+        for s in ["127.0.0.1", "10.0.0.5", "172.16.1.1", "192.168.1.1", "169.254.169.254", "100.74.146.4", "0.0.0.0", "::1", "fd7a:115c:a1e0::1", "fe80::1", "::ffff:169.254.169.254", "::ffff:127.0.0.1", "192.0.2.1", "198.51.100.1", "203.0.113.1"] {
+            assert!(!is_public_ip(s.parse().unwrap()), "{s} phải bị chặn");
+        }
+        for s in ["8.8.8.8", "1.1.1.1", "157.151.154.181", "2606:4700:4700::1111", "::ffff:8.8.8.8"] {
+            assert!(is_public_ip(s.parse().unwrap()), "{s} phải qua");
+        }
     }
 }

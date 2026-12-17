@@ -1,0 +1,629 @@
+//! MTV webapp (Cách A, chỉ qua Tailscale) — axum + conbang-core.
+//! Máy chủ chỉ duyệt/tìm/lấy link + proxy metadata (.m3u8/.vtt, token, cap 2MB);
+//! segment video đi thẳng CDN → trình duyệt. Bind chỉ loopback + IP Tailscale.
+
+use axum::{
+    extract::{Query, State},
+    http::{header, StatusCode},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Json, Response},
+    routing::get,
+    Router,
+};
+use cbtv::models::*;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::future::IntoFuture;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const LIVE_SITES: &[&str] = &[
+    "https://yanhh3d.ee",
+    "https://hoathinh3d.ee",
+    "https://hhkungfu.ee",
+    "https://phimmois.pro",
+    "https://mephim.ddns.net",
+    "https://www.kkphim.com",
+    "https://vsmov.com",
+    "https://sc.k-20.xyz",
+    "https://dexter.pw",
+];
+const DEAD_HOSTS: &[&str] = &["hoathinh3d.pw", "phim.nguonc.com"];
+const MAX_PROXY_BYTES: usize = 2 * 1024 * 1024;
+const TOKEN_TTL: Duration = Duration::from_secs(2 * 3600);
+const TOKEN_CAP: usize = 200;
+
+#[derive(Clone)]
+struct TokenEntry {
+    url: String,
+    referer: String,
+    kind: &'static str, // manifest | sub | embed
+    exp: Instant,
+    created: Instant,
+}
+
+#[derive(Clone)]
+struct App {
+    sem: Arc<tokio::sync::Semaphore>,
+    meta_sem: Arc<tokio::sync::Semaphore>,
+    tokens: Arc<Mutex<HashMap<String, TokenEntry>>>,
+    home_cache: Arc<Mutex<Option<(Instant, Value)>>>,
+    bytes: Arc<AtomicU64>,
+}
+
+fn now_token() -> String {
+    let mut buf = [0u8; 16];
+    use std::io::Read;
+    match std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)) {
+        Ok(()) => {}
+        Err(_) => {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+            buf[..16].copy_from_slice(&t.to_le_bytes()[..16]);
+        }
+    }
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+impl App {
+    fn issue(&self, url: &str, referer: &str, kind: &'static str) -> String {
+        let mut m = self.tokens.lock().unwrap();
+        m.retain(|_, e| e.exp > Instant::now());
+        if let Some((k, _)) = m.iter().find(|(_, e)| e.url == url && e.kind == kind) {
+            return k.clone();
+        }
+        while m.len() >= TOKEN_CAP {
+            let oldest = m.iter().min_by_key(|(_, e)| e.created).map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => { m.remove(&k); }
+                None => break,
+            }
+        }
+        let tok = now_token();
+        m.insert(tok.clone(), TokenEntry { url: url.into(), referer: referer.into(), kind, exp: Instant::now() + TOKEN_TTL, created: Instant::now() });
+        tok
+    }
+    fn lookup(&self, tok: &str, kind: &str) -> Option<TokenEntry> {
+        let m = self.tokens.lock().unwrap();
+        m.get(tok).filter(|e| e.kind == kind && e.exp > Instant::now()).cloned()
+    }
+    async fn permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiErr> {
+        self.permit_from(self.sem.clone()).await
+    }
+    async fn meta_permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit, ApiErr> {
+        self.permit_from(self.meta_sem.clone()).await
+    }
+    async fn permit_from(&self, sem: Arc<tokio::sync::Semaphore>) -> Result<tokio::sync::OwnedSemaphorePermit, ApiErr> {
+        tokio::time::timeout(Duration::from_secs(30), sem.acquire_owned())
+            .await
+            .map_err(|_| ApiErr::new(StatusCode::SERVICE_UNAVAILABLE, "Máy chủ đang bận, thử lại sau"))?
+            .map_err(|_| ApiErr::new(StatusCode::SERVICE_UNAVAILABLE, "Máy chủ đang bận"))
+    }
+}
+
+struct ApiErr(StatusCode, String);
+impl ApiErr {
+    fn new(c: StatusCode, m: impl Into<String>) -> Self {
+        ApiErr(c, m.into())
+    }
+    fn bad(m: impl Into<String>) -> Self {
+        ApiErr(StatusCode::BAD_REQUEST, m.into())
+    }
+}
+impl IntoResponse for ApiErr {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+impl From<cbtv::Error> for ApiErr {
+    fn from(e: cbtv::Error) -> Self {
+        ApiErr(StatusCode::BAD_GATEWAY, cbtv::util::friendly(&e))
+    }
+}
+type ApiResult<T> = Result<T, ApiErr>;
+
+// ---------- Allowlist URL người dùng đưa vào ----------
+fn allowed_host(host: &str) -> bool {
+    let h = host.to_ascii_lowercase();
+    if h.parse::<IpAddr>().is_ok() || h == "localhost" || DEAD_HOSTS.contains(&h.as_str()) {
+        return false;
+    }
+    let mut bases: Vec<String> = LIVE_SITES.iter().filter_map(|s| cbtv::site::host_of(s)).collect();
+    bases.push("phimmois.fun".into()); // tên cũ, redirect sang .pro
+    bases.push("phimapi.com".into());
+    bases.iter().any(|b| h == *b || h.ends_with(&format!(".{b}")))
+}
+
+fn check_user_url(raw: &str) -> ApiResult<String> {
+    let u = url::Url::parse(raw).map_err(|_| ApiErr::bad("Địa chỉ không hợp lệ"))?;
+    if u.scheme() != "https" && u.scheme() != "http" {
+        return Err(ApiErr::bad("Chỉ nhận http/https"));
+    }
+    let host = u.host_str().ok_or_else(|| ApiErr::bad("Thiếu tên miền"))?;
+    if !allowed_host(host) {
+        return Err(ApiErr::new(StatusCode::FORBIDDEN, "Nguồn không nằm trong danh sách cho phép"));
+    }
+    Ok(raw.to_string())
+}
+
+// ---------- Fetch metadata ghim IP (chống SSRF/rebinding ở mọi hop) ----------
+async fn fetch_pinned(start: &str, referer: &str) -> ApiResult<(String, Vec<u8>, String)> {
+    let mut current = start.to_string();
+    for _hop in 0..=5 {
+        let u = url::Url::parse(&current).map_err(|_| ApiErr::bad("Địa chỉ đích không hợp lệ"))?;
+        if u.scheme() != "https" && u.scheme() != "http" {
+            return Err(ApiErr::bad("Chỉ nhận http/https"));
+        }
+        let host = u.host_str().ok_or_else(|| ApiErr::bad("Thiếu tên miền"))?.to_string();
+        let port = u.port_or_known_default().unwrap_or(443);
+        let addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
+            vec![SocketAddr::new(ip, port)]
+        } else {
+            tokio::net::lookup_host((host.as_str(), port))
+                .await
+                .map_err(|_| ApiErr::new(StatusCode::BAD_GATEWAY, "Không phân giải được tên miền"))?
+                .collect()
+        };
+        if addrs.is_empty() || !addrs.iter().all(|a| cbtv::net::is_public_ip(a.ip())) {
+            return Err(ApiErr::new(StatusCode::FORBIDDEN, "Địa chỉ đích bị chặn (SSRF guard)"));
+        }
+        let mut builder = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(20))
+            .user_agent(cbtv::http::DEFAULT_UA);
+        if host.parse::<IpAddr>().is_err() {
+            builder = builder.resolve(&host, addrs[0]);
+        }
+        let client = builder.build().map_err(|_| ApiErr::new(StatusCode::INTERNAL_SERVER_ERROR, "Lỗi máy khách HTTP"))?;
+        let mut req = client.get(u.clone());
+        if !referer.is_empty() {
+            req = req.header(header::REFERER, referer);
+        }
+        let resp = req.send().await.map_err(|_| ApiErr::new(StatusCode::BAD_GATEWAY, "Không tải được từ nguồn"))?;
+        let status = resp.status();
+        if status.is_redirection() {
+            let loc = resp
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| ApiErr::new(StatusCode::BAD_GATEWAY, "Chuyển hướng thiếu địa chỉ"))?;
+            current = u.join(loc).map_err(|_| ApiErr::bad("Chuyển hướng không hợp lệ"))?.to_string();
+            continue;
+        }
+        if !status.is_success() {
+            return Err(ApiErr::new(StatusCode::BAD_GATEWAY, format!("Nguồn trả lỗi {}", status.as_u16())));
+        }
+        let ct = resp.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let mut body: Vec<u8> = Vec::new();
+        let mut stream = resp.bytes_stream();
+        use futures::StreamExt;
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| ApiErr::new(StatusCode::BAD_GATEWAY, "Đứt kết nối khi tải"))?;
+            if body.len() + chunk.len() > MAX_PROXY_BYTES {
+                return Err(ApiErr::new(StatusCode::BAD_GATEWAY, "Tệp metadata vượt 2 MB"));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        return Ok((current, body, ct));
+    }
+    Err(ApiErr::new(StatusCode::BAD_GATEWAY, "Quá nhiều chuyển hướng"))
+}
+
+// ---------- Rewrite .m3u8 + cắt quảng cáo KKPhim phía server (Safari native cũng sạch) ----------
+fn is_ad_segment(uri: &str) -> bool {
+    // /vN/<32 hex>/segment_NNNN.ts
+    let parts: Vec<&str> = uri.split('/').collect();
+    parts.windows(3).any(|w| {
+        w[0].len() > 1
+            && w[0].starts_with('v')
+            && w[0][1..].chars().all(|c| c.is_ascii_digit())
+            && w[1].len() == 32
+            && w[1].chars().all(|c| c.is_ascii_hexdigit())
+            && w[2].starts_with("segment_")
+            && w[2].ends_with(".ts")
+    })
+}
+
+fn strip_ads(text: &str) -> String {
+    if !text.contains("#EXT-X-DISCONTINUITY") {
+        return text.to_string();
+    }
+    let mut out: Vec<&str> = Vec::new();
+    let mut blocks: Vec<Vec<&str>> = Vec::new();
+    let mut cur: Option<usize> = None;
+    for l in text.lines() {
+        if l.starts_with("#EXT-X-DISCONTINUITY") && !l.starts_with("#EXT-X-DISCONTINUITY-SEQUENCE") {
+            blocks.push(vec![l]);
+            cur = Some(blocks.len() - 1);
+        } else if cur.is_some() || l.starts_with("#EXTINF") || (!l.is_empty() && !l.starts_with('#')) {
+            if cur.is_none() {
+                blocks.push(Vec::new());
+                cur = Some(blocks.len() - 1);
+            }
+            blocks[cur.unwrap()].push(l);
+        } else {
+            out.push(l);
+        }
+    }
+    for b in blocks {
+        let segs: Vec<&&str> = b.iter().filter(|l| !l.is_empty() && !l.starts_with('#')).collect();
+        if !segs.is_empty() && segs.iter().all(|u| is_ad_segment(u)) {
+            out.extend(b.iter().filter(|l| l.starts_with("#EXT-X-ENDLIST")));
+            continue;
+        }
+        out.extend(b.iter());
+    }
+    out.join("\n")
+}
+
+fn rewrite_manifest(app: &App, text: &str, final_url: &str, referer: &str) -> String {
+    let base = match url::Url::parse(final_url) {
+        Ok(b) => b,
+        Err(_) => return text.to_string(),
+    };
+    let stripped = strip_ads(text);
+    let mut out: Vec<String> = Vec::new();
+    for line in stripped.lines() {
+        if line.starts_with('#') {
+            // URI="..." trong EXT-X-KEY / EXT-X-MAP / EXT-X-MEDIA
+            if let Some(i) = line.find("URI=\"") {
+                if let Some(j) = line[i + 5..].find('"') {
+                    let uri = &line[i + 5..i + 5 + j];
+                    if let Ok(abs) = base.join(uri) {
+                        out.push(format!("{}URI=\"{}\"{}", &line[..i], abs, &line[i + 5 + j + 1..]));
+                        continue;
+                    }
+                }
+            }
+            out.push(line.to_string());
+        } else if line.trim().is_empty() {
+            out.push(line.to_string());
+        } else {
+            match base.join(line.trim()) {
+                Ok(abs) => {
+                    let p = abs.path().to_ascii_lowercase();
+                    if p.ends_with(".m3u8") {
+                        let tok = app.issue(abs.as_str(), referer, "manifest");
+                        out.push(format!("/api/manifest?token={tok}"));
+                    } else {
+                        out.push(abs.to_string());
+                    }
+                }
+                Err(_) => out.push(line.to_string()),
+            }
+        }
+    }
+    out.join("\n")
+}
+
+// ---------- API ----------
+#[derive(Deserialize)]
+struct Q {
+    q: Option<String>,
+    site: Option<String>,
+    url: Option<String>,
+    ep: Option<String>,
+    server: Option<String>,
+    token: Option<String>,
+    start: Option<i64>,
+    full: Option<String>,
+    sub: Option<String>,
+}
+
+async fn healthz(State(app): State<App>) -> Json<Value> {
+    Json(json!({ "ok": true, "version": cbtv::version(), "bytesServed": app.bytes.load(Ordering::Relaxed) }))
+}
+
+async fn api_sites() -> Json<Value> {
+    let sites: Vec<Value> = LIVE_SITES
+        .iter()
+        .map(|s| {
+            let host = cbtv::site::host_of(s).unwrap_or_default();
+            json!({ "url": s, "host": host, "name": cbtv::site::display_name(&host), "resting": cbtv::feed::resting(&host) })
+        })
+        .collect();
+    Json(json!({ "sites": sites }))
+}
+
+async fn api_home(State(app): State<App>) -> ApiResult<Json<Value>> {
+    {
+        let cache = app.home_cache.lock().unwrap();
+        if let Some((at, v)) = &*cache {
+            if at.elapsed() < Duration::from_secs(600) {
+                return Ok(Json(v.clone()));
+            }
+        }
+    }
+    let _p = app.permit().await?;
+    let snap = cbtv::home_feed::load(cbtv::home_feed::make_plan(true)).await;
+    let rows: Vec<Value> = snap
+        .rows
+        .iter()
+        .filter(|r| !r.cards.is_empty())
+        .map(|r| {
+            json!({
+                "id": r.id, "title": r.title,
+                "cards": r.cards.iter().take(40).map(|c| json!({ "film": c.film, "chip": c.chip })).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let v = json!({ "rows": rows, "note": snap.note });
+    *app.home_cache.lock().unwrap() = Some((Instant::now(), v.clone()));
+    Ok(Json(v))
+}
+
+async fn api_search(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<Value>> {
+    let query = q.q.unwrap_or_default();
+    if query.trim().is_empty() || query.len() > 200 {
+        return Err(ApiErr::bad("Từ khóa không hợp lệ"));
+    }
+    let _p = app.permit().await?;
+    let page = match q.site.as_deref() {
+        Some(s) if !s.is_empty() => {
+            let s = check_user_url(s)?;
+            cbtv::site::search(&query, Some(&s)).await?
+        }
+        _ => cbtv::site::search_all(&query).await?,
+    };
+    Ok(Json(serde_json::to_value(page).unwrap_or(json!({}))))
+}
+
+async fn api_list(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<Value>> {
+    let url = check_user_url(q.url.as_deref().unwrap_or(""))?;
+    let _p = app.permit().await?;
+    let page = cbtv::site::list(&url).await?;
+    Ok(Json(serde_json::to_value(page).unwrap_or(json!({}))))
+}
+
+async fn api_film(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<Value>> {
+    let url = check_user_url(q.url.as_deref().unwrap_or(""))?;
+    let _p = app.permit().await?;
+    let d = cbtv::site::detail(&url).await?;
+    Ok(Json(serde_json::to_value(d).unwrap_or(json!({}))))
+}
+
+async fn api_source(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<Value>> {
+    let ep = check_user_url(q.ep.as_deref().unwrap_or(""))?;
+    let _p = app.permit().await?;
+    let src = cbtv::site::source(&ep).await?;
+    Ok(Json(json!({
+        "epUrl": src.ep_url, "servers": src.servers, "pageMode": src.page_mode,
+        "directEmbed": src.direct_embed, "next": src.next
+    })))
+}
+
+async fn api_resolve(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<Value>> {
+    let ep = check_user_url(q.ep.as_deref().unwrap_or(""))?;
+    let _p = app.permit().await?;
+    let src = cbtv::site::source(&ep).await?;
+    let want = q.server.clone().unwrap_or_default();
+    if src.page_only() || want == EpisodeSource::PAGE_SERVER {
+        return Ok(Json(json!({ "mode": "page", "url": ep, "servers": src.servers })));
+    }
+    let server = src.servers.iter().find(|s| s.kind == want).or_else(|| src.servers.first()).cloned();
+    let video = cbtv::site::video_of(&src, server.as_ref()).await?;
+    let m3u8 = url::Url::parse(&video.url).map(|u| u.path().to_ascii_lowercase().ends_with(".m3u8")).unwrap_or(false);
+    let is_hls = video.file || video.hls || m3u8;
+    let mut subs: Vec<Value> = Vec::new();
+    if let Some(s) = &video.subtitle {
+        subs.push(json!({ "label": "Phụ đề", "lang": "vi", "token": app.issue(s, &ep, "sub") }));
+    }
+    for s in &video.subs {
+        subs.push(json!({ "label": s.label, "lang": s.lang, "token": app.issue(&s.url, &ep, "sub") }));
+    }
+    if is_hls && !video.file {
+        let tok = app.issue(&video.url, &ep, "manifest");
+        Ok(Json(json!({
+            "mode": "hls", "manifestToken": tok, "hlsFull": video.hls,
+            "subs": subs, "servers": src.servers, "server": server.map(|s| s.kind)
+        })))
+    } else if is_hls {
+        Ok(Json(json!({
+            "mode": "file", "url": video.url, "subs": subs,
+            "servers": src.servers, "server": server.map(|s| s.kind)
+        })))
+    } else {
+        let tok = app.issue(&video.url, &ep, "embed");
+        Ok(Json(json!({
+            "mode": "embed", "embedToken": tok, "embedUrl": video.url,
+            "servers": src.servers, "server": server.map(|s| s.kind)
+        })))
+    }
+}
+
+async fn api_manifest(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Response> {
+    let e = app
+        .lookup(q.token.as_deref().unwrap_or(""), "manifest")
+        .ok_or_else(|| ApiErr::new(StatusCode::FORBIDDEN, "Token không hợp lệ hoặc đã hết hạn"))?;
+    let _p = app.meta_permit().await?;
+    let (final_url, body, _ct) = fetch_pinned(&e.url, &e.referer).await?;
+    let text = String::from_utf8_lossy(&body);
+    if !text.contains("#EXTM3U") {
+        return Err(ApiErr::new(StatusCode::BAD_GATEWAY, "Nguồn không trả danh sách phát HLS"));
+    }
+    let out = rewrite_manifest(&app, &text, &final_url, &e.referer);
+    Ok(([(header::CONTENT_TYPE, "application/vnd.apple.mpegurl"), (header::CACHE_CONTROL, "no-store")], out).into_response())
+}
+
+async fn api_sub(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Response> {
+    let e = app
+        .lookup(q.token.as_deref().unwrap_or(""), "sub")
+        .ok_or_else(|| ApiErr::new(StatusCode::FORBIDDEN, "Token không hợp lệ hoặc đã hết hạn"))?;
+    let _p = app.meta_permit().await?;
+    let (_u, body, _ct) = fetch_pinned(&e.url, &e.referer).await?;
+    let text = String::from_utf8_lossy(&body).to_string();
+    let out = match text.find("WEBVTT") {
+        Some(i) => text[i..].to_string(),
+        None => text,
+    };
+    Ok(([(header::CONTENT_TYPE, "text/vtt; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], out).into_response())
+}
+
+// ---------- Trang phát ----------
+const HLS_HTML: &str = include_str!("../../../app/src/main/assets/hls.html");
+const PLAYER_HTML: &str = include_str!("../../../app/src/main/assets/player.html");
+const HLS_LIGHT: &str = include_str!("../../../app/src/main/assets/hls.light.min.js");
+const HLS_FULL: &str = include_str!("../../../app/src/main/assets/hls.min.js");
+const AGENT_WEB: &str = include_str!("../static/player-agent-web.js");
+const SPA: &str = include_str!("../static/index.html");
+
+fn js_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()).replace("</", "<\\/")
+}
+
+async fn player_hls(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Html<String>> {
+    let tok = q.token.clone().unwrap_or_default();
+    if app.lookup(&tok, "manifest").is_none() {
+        return Err(ApiErr::new(StatusCode::FORBIDDEN, "Token không hợp lệ hoặc đã hết hạn"));
+    }
+    let full = q.full.as_deref() == Some("1");
+    let sub = q.sub.clone().unwrap_or_default();
+    let subs_json = if sub.is_empty() {
+        "null".to_string()
+    } else {
+        format!("[{{\"u\":{},\"l\":\"Phụ đề\",\"g\":\"vi\"}}]", js_str(&format!("/api/sub?token={sub}")))
+    };
+    let html = HLS_HTML
+        .replace("{{AGENT}}", AGENT_WEB)
+        .replace("{{HLSJS}}", if full { "/assets/hls.min.js" } else { "/assets/hls.light.min.js" })
+        .replace("{{SRC}}", &js_str(&format!("/api/manifest?token={tok}")))
+        .replace("{{SUB}}", "null")
+        .replace("{{SUBS}}", &subs_json)
+        .replace("{{SUBI}}", if sub.is_empty() { "-1" } else { "0" })
+        .replace("{{SUBD}}", "0")
+        .replace("{{FILE}}", "false")
+        .replace("{{CAP}}", if full { "true" } else { "false" })
+        .replace("{{START}}", &q.start.unwrap_or(0).max(0).to_string());
+    Ok(Html(html))
+}
+
+async fn player_embed(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Html<String>> {
+    let e = app
+        .lookup(q.token.as_deref().unwrap_or(""), "embed")
+        .ok_or_else(|| ApiErr::new(StatusCode::FORBIDDEN, "Token không hợp lệ hoặc đã hết hạn"))?;
+    let esc = e.url.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+    Ok(Html(PLAYER_HTML.replace("{{SRC}}", &esc)))
+}
+
+async fn asset_js(axum::extract::Path(name): axum::extract::Path<String>) -> ApiResult<Response> {
+    let body = match name.as_str() {
+        "hls.light.min.js" => HLS_LIGHT,
+        "hls.min.js" => HLS_FULL,
+        _ => return Err(ApiErr::new(StatusCode::NOT_FOUND, "Không có tệp này")),
+    };
+    Ok(([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=86400")], body).into_response())
+}
+
+// ---------- Middleware: đếm byte + log không query/token ----------
+async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) -> Response {
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let t0 = Instant::now();
+    let resp = next.run(req).await;
+    let (mut parts, body) = resp.into_parts();
+    let bytes = axum::body::to_bytes(body, 8 * 1024 * 1024).await.unwrap_or_default();
+    app.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+    parts.headers.insert(header::CONTENT_LENGTH, bytes.len().to_string().parse().unwrap());
+    let mut resp = Response::from_parts(parts, axum::body::Body::from(bytes));
+    let h = resp.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    h.insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; media-src 'self' https: http: blob:; connect-src 'self' https: http:; frame-src 'self' https: http:; worker-src 'self' blob:"
+            .parse()
+            .unwrap(),
+    );
+    eprintln!("{} {} {} {}ms", method, path, resp.status().as_u16(), t0.elapsed().as_millis());
+    resp
+}
+
+fn router(app: App) -> Router {
+    Router::new()
+        .route("/", get(|| async { Html(SPA) }))
+        .route("/healthz", get(healthz))
+        .route("/api/sites", get(api_sites))
+        .route("/api/home", get(api_home))
+        .route("/api/search", get(api_search))
+        .route("/api/list", get(api_list))
+        .route("/api/film", get(api_film))
+        .route("/api/source", get(api_source))
+        .route("/api/resolve", get(api_resolve))
+        .route("/api/manifest", get(api_manifest))
+        .route("/api/sub", get(api_sub))
+        .route("/player/hls", get(player_hls))
+        .route("/player/embed", get(player_embed))
+        .route("/assets/{name}", get(asset_js))
+        .layer(middleware::from_fn_with_state(app.clone(), meter))
+        .with_state(app)
+}
+
+#[tokio::main]
+async fn main() {
+    let dir = std::env::var_os("CONBANG_DATA_DIR").map(std::path::PathBuf::from);
+    cbtv::prefs::load(dir);
+    cbtv::net::set_public_only(true);
+    // Prefs của riêng máy chủ: chỉ 9 nguồn sống, không endpoint nào sửa prefs.
+    cbtv::prefs::set_sites(LIVE_SITES.iter().map(|s| s.to_string()).collect());
+    cbtv::prefs::set_base_url(LIVE_SITES[0]);
+    cbtv::prefs::flush();
+
+    let app = App {
+        sem: Arc::new(tokio::sync::Semaphore::new(4)),
+        meta_sem: Arc::new(tokio::sync::Semaphore::new(2)),
+        tokens: Arc::new(Mutex::new(HashMap::new())),
+        home_cache: Arc::new(Mutex::new(None)),
+        bytes: Arc::new(AtomicU64::new(0)),
+    };
+    let binds = std::env::var("MTV_WEB_BIND").unwrap_or_else(|_| "127.0.0.1:8080,100.74.146.4:8080".into());
+    let mut servers = Vec::new();
+    for b in binds.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let addr: SocketAddr = b.parse().unwrap_or_else(|_| panic!("MTV_WEB_BIND không hợp lệ: {b}"));
+        assert!(!addr.ip().is_unspecified(), "Cấm bind 0.0.0.0/[::]: {b}");
+        let listener = tokio::net::TcpListener::bind(addr).await.unwrap_or_else(|e| panic!("Không bind được {b}: {e}"));
+        eprintln!("mtv-web nghe {addr}");
+        servers.push(tokio::spawn(axum::serve(listener, router(app.clone())).into_future()));
+    }
+    assert!(!servers.is_empty(), "MTV_WEB_BIND trống");
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM");
+    tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = term.recv() => {} }
+    eprintln!("mtv-web dừng");
+    for s in servers {
+        s.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowlist() {
+        assert!(allowed_host("yanhh3d.ee"));
+        assert!(allowed_host("www.kkphim.com"));
+        assert!(allowed_host("cdn.kkphim.com"));
+        assert!(!allowed_host("hoathinh3d.pw"));
+        assert!(!allowed_host("phim.nguonc.com"));
+        assert!(!allowed_host("169.254.169.254"));
+        assert!(!allowed_host("127.0.0.1"));
+        assert!(!allowed_host("evilkkphim.com"));
+        assert!(check_user_url("http://169.254.169.254/latest/meta-data/").is_err());
+        assert!(check_user_url("http://127.0.0.1:22").is_err());
+        assert!(check_user_url("https://yanhh3d.ee/phim/x").is_ok());
+    }
+
+    #[test]
+    fn strip_and_rewrite() {
+        let m = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nseg1.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:6,\n/v3/0123456789abcdef0123456789abcdef/segment_0001.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:6,\nseg2.ts\n#EXT-X-ENDLIST\n";
+        let s = strip_ads(m);
+        assert!(!s.contains("segment_0001"), "{s}");
+        assert!(s.contains("seg1.ts") && s.contains("seg2.ts") && s.contains("#EXT-X-ENDLIST"));
+        let app = App { sem: Arc::new(tokio::sync::Semaphore::new(4)), meta_sem: Arc::new(tokio::sync::Semaphore::new(2)), tokens: Arc::new(Mutex::new(HashMap::new())), home_cache: Arc::new(Mutex::new(None)), bytes: Arc::new(AtomicU64::new(0)) };
+        let r = rewrite_manifest(&app, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n720/index.m3u8\n#EXTINF:6,\nseg.ts\n", "https://cdn.example.com/a/master.m3u8", "https://yanhh3d.ee/x");
+        assert!(r.contains("/api/manifest?token="), "{r}");
+        assert!(r.contains("https://cdn.example.com/a/seg.ts"), "{r}");
+    }
+}
