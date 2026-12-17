@@ -382,6 +382,16 @@ fn guard_targets(targets: Vec<SocketAddr>) -> Result<Vec<SocketAddr>> {
 /// Kết nối tới host:port theo cài đặt (thẳng / SOCKS5 / Shadowsocks, DNS mã hoá).
 pub async fn connect(host: &str, port: u16) -> Result<Conn> {
     guard_host_literal(host)?;
+    if public_only() {
+        // Webapp: proxy/SS + remote-DNS vòng qua guard IP đích -> từ chối thẳng;
+        // chỉ cổng web để không quét/chạm dịch vụ khác trên IP công cộng.
+        if port != 80 && port != 443 {
+            return Err(Error::Net("Cổng đích không được phép".into()));
+        }
+        if proxy().is_some() || ss().is_some() {
+            return Err(Error::Net("Proxy/Shadowsocks bị tắt ở chế độ web".into()));
+        }
+    }
     if let Some(c) = proxy() {
         if uses_proxy(c.sites_only, host) {
             return match socks5_connect(&c, host, port).await {

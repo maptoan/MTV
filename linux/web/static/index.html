@@ -41,7 +41,7 @@ const app=document.getElementById('app');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let curFilm=null, curEp=null, curServers=[], saveTimer=null;
 async function api(path){const r=await fetch(path);const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Lỗi '+r.status));return j}
-function filmCard(f,chip){return `<div class="card" onclick="film('${esc(f.url)}')">${f.poster?`<img loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(f.poster)}" alt="">`:''}<div>${esc(f.title)}${f.badge?`<br><span class="badge">${esc(f.badge)}</span>`:''}${chip?`<br><span class="muted">${esc(chip)}</span>`:''}</div></div>`}
+function filmCard(f,chip){return `<div class="card" onclick="film(decodeURIComponent('${enc(f.url)}'))">${f.poster?`<img loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(f.poster)}" alt="">`:''}<div>${esc(f.title)}${f.badge?`<br><span class="badge">${esc(f.badge)}</span>`:''}${chip?`<br><span class="muted">${esc(chip)}</span>`:''}</div></div>`}
 function fail(e){app.innerHTML=`<p class="err">${esc(e.message||e)}</p>`}
 async function home(){
   app.innerHTML='<p class="muted">Đang tải trang chủ…</p>';
@@ -72,7 +72,7 @@ async function film(url){
       ${d.poster?`<img referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(d.poster)}" style="max-width:220px;border-radius:10px" alt="">`:''}
       ${d.info?`<p class="muted">${esc(d.info)}</p>`:''}${d.description?`<p>${esc(d.description)}</p>`:''}
       <div id="stage"></div>
-      ${d.groups.map(g=>`<h2>${esc(g.name)}</h2><div class="row">${g.episodes.map(e=>`<button class="ep" onclick="play('${esc(e.url)}','${esc(e.title)}')">${esc(e.title)}</button>`).join('')}</div>`).join('')}`;
+      ${d.groups.map(g=>`<h2>${esc(g.name)}</h2><div class="row">${g.episodes.map(e=>`<button class="ep" onclick="play(decodeURIComponent('${enc(e.url)}'),decodeURIComponent('${enc(e.title)}'))">${esc(e.title)}</button>`).join('')}</div>`).join('')}`;
     window.scrollTo(0,0);
   }catch(e){fail(e)}
 }
@@ -96,12 +96,12 @@ async function resolve(server){
     inner=`<video id="player" controls autoplay playsinline src="${esc(j.url)}"></video>`;
   }else if(j.mode==='embed'){
     inner=`<iframe id="player" allow="autoplay; fullscreen; encrypted-media" allowfullscreen src="/player/embed?token=${j.embedToken}"></iframe>
-           <div class="row"><a href="${esc(j.embedUrl)}" target="_blank" rel="noopener"><button>Mở trình phát ở tab mới</button></a></div>`;
+           <div class="row"><a href=\"${esc(safeUrl(j.embedUrl))}\" target="_blank" rel="noopener"><button>Mở trình phát ở tab mới</button></a></div>`;
   }else{
-    inner=`<div class="row"><a href="${esc(j.url)}" target="_blank" rel="noopener"><button>Mở trang tập ở tab mới</button></a></div>
+    inner=`<div class="row"><a href=\"${esc(safeUrl(j.url))}\" target="_blank" rel="noopener"><button>Mở trang tập ở tab mới</button></a></div>
            <p class="muted">Nguồn này chỉ có trình phát trên trang của nó.</p>`;
   }
-  const srv=curServers.length?`<div class="row"><span class="muted">Server:</span>${curServers.map(s=>`<button onclick="resolve('${esc(s.type)}')">${esc(s.label)}</button>`).join('')}</div>`:'';
+  const srv=curServers.length?`<div class="row"><span class="muted">Server:</span>${curServers.map(s=>`<button onclick="resolve(decodeURIComponent('${enc(s.type)}'))">${esc(s.label)}</button>`).join('')}</div>`:'';
   stage.innerHTML=`<h2>${esc(curFilm?curFilm.title:'')} — ${esc(curEp.title)}</h2>${inner}${srv}`;
   saveHistory();
   stage.scrollIntoView({behavior:'smooth'});
@@ -115,7 +115,7 @@ function saveHistory(){
 }
 function showHistory(){
   let h=[];try{h=JSON.parse(localStorage.getItem('mtv-history')||'[]')}catch(e){}
-  app.innerHTML='<h2>Lịch sử xem (lưu trên trình duyệt này)</h2>'+(h.length?h.map(x=>`<p class="hist"><a href="#" onclick="film('${esc(x.film)}');return false" style="color:#fb923c">${esc(x.title)}</a> — ${esc(x.epTitle)} <span class="muted">${new Date(x.at).toLocaleString('vi-VN')}</span></p>`).join(''):'<p>Chưa xem phim nào.</p>');
+  app.innerHTML='<h2>Lịch sử xem (lưu trên trình duyệt này)</h2>'+(h.length?h.map(x=>`<p class="hist"><a href="#" onclick="film(decodeURIComponent('${enc(x.film)}'));return false" style="color:#fb923c">${esc(x.title)}</a> — ${esc(x.epTitle)} <span class="muted">${new Date(x.at).toLocaleString('vi-VN')}</span></p>`).join(''):'<p>Chưa xem phim nào.</p>');
 }
 window.addEventListener('message',e=>{
   if(e.origin!==location.origin)return;

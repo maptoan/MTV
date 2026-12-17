@@ -158,6 +158,9 @@ async fn fetch_pinned(start: &str, referer: &str) -> ApiResult<(String, Vec<u8>,
         }
         let host = u.host_str().ok_or_else(|| ApiErr::bad("Thiếu tên miền"))?.to_string();
         let port = u.port_or_known_default().unwrap_or(443);
+        if port != 80 && port != 443 {
+            return Err(ApiErr::new(StatusCode::FORBIDDEN, "Cổng đích không được phép"));
+        }
         let addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
             vec![SocketAddr::new(ip, port)]
         } else {
@@ -170,7 +173,7 @@ async fn fetch_pinned(start: &str, referer: &str) -> ApiResult<(String, Vec<u8>,
             return Err(ApiErr::new(StatusCode::FORBIDDEN, "Địa chỉ đích bị chặn (SSRF guard)"));
         }
         let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::none()).no_proxy()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(20))
             .user_agent(cbtv::http::DEFAULT_UA);
@@ -536,7 +539,13 @@ async fn asset_js(axum::extract::Path(name): axum::extract::Path<String>) -> Api
 }
 
 // ---------- Middleware: đếm byte + log không query/token ----------
+const HOST_OK: &[&str] = &["100.74.146.4:8080", "127.0.0.1:8080", "localhost:8080", "oracle-us-exit:8080", "oracle-us-exit.tail69e5d0.ts.net:8443", "oracle-us-exit.tail69e5d0.ts.net"];
 async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) -> Response {
+    // Chống DNS-rebinding/drive-by: Host phải đúng tên đã chốt.
+    let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if !HOST_OK.contains(&host) {
+        return (StatusCode::FORBIDDEN, "Host không được phép").into_response();
+    }
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let t0 = Instant::now();
@@ -551,7 +560,7 @@ async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) 
     h.insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; media-src 'self' https: http: blob:; connect-src 'self' https: http:; frame-src 'self' https: http:; worker-src 'self' blob:"
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; media-src 'self' https: http: blob:; connect-src 'self' https: http:; frame-src 'self' https: http:; frame-ancestors 'self'; worker-src 'self' blob:"
             .parse()
             .unwrap(),
     );
@@ -584,6 +593,7 @@ async fn main() {
     let dir = std::env::var_os("CONBANG_DATA_DIR").map(std::path::PathBuf::from);
     cbtv::prefs::load(dir);
     cbtv::net::set_public_only(true);
+    cbtv::prefs::set_proxy_on(false);
     // Prefs của riêng máy chủ: chỉ 9 nguồn sống, không endpoint nào sửa prefs.
     cbtv::prefs::set_sites(LIVE_SITES.iter().map(|s| s.to_string()).collect());
     cbtv::prefs::set_base_url(LIVE_SITES[0]);
@@ -600,7 +610,9 @@ async fn main() {
     let mut servers = Vec::new();
     for b in binds.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()) {
         let addr: SocketAddr = b.parse().unwrap_or_else(|_| panic!("MTV_WEB_BIND không hợp lệ: {b}"));
-        assert!(!addr.ip().is_unspecified(), "Cấm bind 0.0.0.0/[::]: {b}");
+        let ip = addr.ip();
+        let ok = ip.is_loopback() || matches!(ip, std::net::IpAddr::V4(v4) if v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]));
+        assert!(ok, "Chỉ bind loopback hoặc IP Tailscale (100.64/10): {b}");
         let listener = tokio::net::TcpListener::bind(addr).await.unwrap_or_else(|e| panic!("Không bind được {b}: {e}"));
         eprintln!("mtv-web nghe {addr}");
         servers.push(tokio::spawn(axum::serve(listener, router(app.clone())).into_future()));
