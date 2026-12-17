@@ -56,13 +56,17 @@ pub struct AuthState {
     sends: Mutex<Vec<(Instant, String, String)>>,   // (lúc, email, ip)
     guesses: Mutex<Vec<(Instant, String)>>,         // (lúc, email) đoán sai
     verifies: Mutex<Vec<(Instant, String)>>,        // (lúc, ip)
+    setup_attempts: Mutex<Vec<(Instant, String)>>,  // (lúc, ip) POST setup-mail
+    setup_fails: Mutex<Vec<(Instant, String)>>,     // (lúc, ip) token sai
+    setup_lock: tokio::sync::Mutex<()>,             // tuần tự hoá nạp khóa
     revoked: Mutex<HashSet<String>>,                // jti đã đăng xuất
     pub mail_status: Mutex<(Option<u64>, Option<String>)>, // (lần gửi ok cuối, lỗi cuối)
 }
 
 pub struct Auth {
     emails: Vec<String>,
-    mail: Option<MailCfg>,
+    mail: Mutex<Option<MailCfg>>,
+    cfg_path: std::path::PathBuf,
     secret: Vec<u8>,
     client: reqwest::Client,
     pub state: AuthState,
@@ -157,7 +161,7 @@ impl Auth {
             .timeout(Duration::from_secs(15))
             .build()
             .expect("dựng HTTP client gửi thư");
-        let auth = Auth { emails, mail: cfg.mail, secret, client, state: AuthState::default() };
+        let auth = Auth { emails, mail: Mutex::new(cfg.mail), cfg_path: std::path::PathBuf::from(&path), secret, client, state: AuthState::default() };
         eprintln!(
             "auth: {} email được phép, gửi thư {}",
             auth.emails.len(),
@@ -171,7 +175,8 @@ impl Auth {
     }
 
     fn mail_ready(&self) -> bool {
-        let Some(m) = &self.mail else { return false };
+        let guard = self.mail.lock().unwrap();
+        let Some(m) = guard.as_ref() else { return false };
         if m.provider.as_deref().map(|p| p.trim().to_ascii_lowercase()).as_deref() != Some("resend") {
             return false;
         }
@@ -315,35 +320,37 @@ impl Auth {
         });
     }
 
-    async fn send_mail(&self, email: &str, code: &str) -> bool {
-        let Some(mail) = &self.mail else { return false };
-        let (Some(key), Some(from)) = (mail.api_key.as_deref(), mail.from.as_deref()) else { return false };
-        let body = serde_json::json!({
-            "from": from.trim(),
-            "to": [email],
-            "subject": "Mã đăng nhập MTV",
-            "text": format!("Mã đăng nhập MTV của bạn: {code}\nMã hết hạn sau 10 phút, chỉ dùng một lần cho một thiết bị.\nKhông phải bạn yêu cầu thì bỏ qua thư này.")
-        });
-        let res = self.client.post("https://api.resend.com/emails").bearer_auth(key.trim()).header(header::CONTENT_TYPE, "application/json").body(body.to_string()).send().await;
-        let (ok, note) = match res {
-            Ok(r) if r.status().is_success() => (true, None),
-            Ok(r) => (false, Some(format!("Resend HTTP {}", r.status().as_u16()))),
-            Err(e) => (false, Some(format!("lỗi mạng gửi thư: {}", if e.is_timeout() { "timeout" } else { "connect" }))),
+    async fn send_via(&self, mail: &MailCfg, to: &str, subject: &str, text: &str) -> Result<(), String> {
+        let (Some(key), Some(from)) = (mail.api_key.as_deref(), mail.from.as_deref()) else {
+            return Err("chưa cấu hình khóa gửi thư".into());
         };
-        {
-            let mut st = self.state.mail_status.lock().unwrap();
-            if ok {
-                st.0 = Some(now_secs());
-            } else {
-                st.1 = note.clone();
-            }
+        let body = serde_json::json!({ "from": from.trim(), "to": [to], "subject": subject, "text": text });
+        let res = self.client.post("https://api.resend.com/emails").bearer_auth(key.trim())
+            .header(header::CONTENT_TYPE, "application/json").body(body.to_string()).send().await;
+        match res {
+            Ok(r) if r.status().is_success() => Ok(()),
+            Ok(r) => Err(format!("Resend HTTP {}", r.status().as_u16())),
+            Err(e) => Err(format!("lỗi mạng gửi thư: {}", if e.is_timeout() { "timeout" } else { "connect" })),
         }
-        if !ok {
-            eprintln!("auth: gửi thư thất bại: {}", note.unwrap_or_default());
-        }
-        ok
     }
 
+    async fn send_mail(&self, email: &str, code: &str) -> bool {
+        let mail = self.mail.lock().unwrap().clone();
+        let Some(mail) = mail else { return false };
+        let text = format!("Mã đăng nhập MTV của bạn: {code}\nMã hết hạn sau 10 phút, chỉ dùng một lần cho một thiết bị.\nKhông phải bạn yêu cầu thì bỏ qua thư này.");
+        let r = self.send_via(&mail, email, "Mã đăng nhập MTV", &text).await;
+        {
+            let mut st = self.state.mail_status.lock().unwrap();
+            match &r {
+                Ok(()) => st.0 = Some(now_secs()),
+                Err(e) => st.1 = Some(e.clone()),
+            }
+        }
+        if let Err(e) = &r {
+            eprintln!("auth: gửi thư thất bại: {e}");
+        }
+        r.is_ok()
+    }
     fn verify_code(&self, email_raw: &str, code_raw: &str, ip: &str) -> bool {
         let email = norm_email(email_raw);
         let code: String = code_raw.chars().filter(|c| c.is_ascii_digit()).collect();
@@ -572,6 +579,267 @@ pub async fn logout(State(app): State<App>, headers: axum::http::HeaderMap) -> R
     resp
 }
 
+// ---------- Nạp khóa gửi thư một lần (/setup-mail) ----------
+// Chỉ sống khi file setup-token (cạnh auth.json, quyền 600) tồn tại; token
+// ngẫu nhiên 32+ byte sinh trên máy chủ, so hằng thời gian, ghi xong xóa token.
+// Khóa chỉ đi qua form POST này, không log, không qua chat.
+
+const MAX_SETUP_PER_IP_10MIN: usize = 10;
+const MAX_SETUP_FAIL_GLOBAL_10MIN: usize = 30;
+const SETUP_TOKEN_TTL: Duration = Duration::from_secs(3600);
+
+fn setup_token_path(auth: &Auth) -> std::path::PathBuf {
+    auth.cfg_path.with_file_name("setup-token")
+}
+
+/// None = endpoint đóng (không có file token/hết hạn). Some(bool) = khớp hay không.
+fn setup_token_ok(auth: &Auth, given: &str) -> Option<bool> {
+    if given.len() > 128 {
+        return Some(false);
+    }
+    let path = setup_token_path(auth);
+    let md = match std::fs::symlink_metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => {
+            eprintln!("auth: setup-mail không đọc được file token ({e}); kiểm tra owner/quyền 600 theo user service");
+            return None;
+        }
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if !md.file_type().is_file() || md.len() > 256 || md.permissions().mode() & 0o077 != 0 {
+            eprintln!("auth: setup-mail file token không đạt (file thường, <=256 byte, quyền 600), endpoint đóng");
+            return None;
+        }
+    }
+    if let Ok(mtime) = md.modified() {
+        if mtime.elapsed().map(|d| d > SETUP_TOKEN_TTL).unwrap_or(false) {
+            eprintln!("auth: setup-mail token hết hạn 60 phút, tự xóa");
+            let _ = std::fs::remove_file(&path);
+            return None;
+        }
+    }
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let want = raw.trim();
+    // Đúng định dạng sinh máy: 64 hex (32 byte ngẫu nhiên).
+    if want.len() != 64 || unhex(want).is_none() {
+        eprintln!("auth: setup-mail token trong file sai định dạng 64 hex, từ chối mọi lượt");
+        return Some(false);
+    }
+    Some(ct_eq(&hmac(&auth.secret, format!("setup:{given}").as_bytes()),
+               &hmac(&auth.secret, format!("setup:{want}").as_bytes())))
+}
+
+fn setup_blocked(auth: &Auth, ip: &str) -> bool {
+    let now = Instant::now();
+    let mut v = auth.state.setup_fails.lock().unwrap();
+    v.retain(|(t, _)| now.duration_since(*t) < Duration::from_secs(600));
+    v.len() >= MAX_SETUP_FAIL_GLOBAL_10MIN || v.iter().filter(|(_, i)| i == ip).count() >= MAX_SETUP_PER_IP_10MIN
+}
+
+fn setup_fail(auth: &Auth, ip: &str) {
+    eprintln!("auth: setup-mail token sai từ {ip}");
+    auth.state.setup_fails.lock().unwrap().push((Instant::now(), ip.to_string()));
+}
+fn setup_rate_ok(auth: &Auth, ip: &str) -> bool {
+    let now = Instant::now();
+    let mut v = auth.state.setup_attempts.lock().unwrap();
+    v.retain(|(t, _)| now.duration_since(*t) < Duration::from_secs(600));
+    if v.len() > 10_000 || v.iter().filter(|(_, i)| i == ip).count() >= MAX_SETUP_PER_IP_10MIN {
+        return false;
+    }
+    v.push((now, ip.to_string()));
+    true
+}
+
+fn setup_page(token: &str, msg: &str) -> Html<String> {
+    Html(format!(
+        "<!DOCTYPE html><html lang=\"vi\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta name=\"robots\" content=\"noindex,nofollow,noarchive\">\
+<title>Nạp khóa gửi thư - MTV</title><style>\
+body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#111;color:#eee;margin:0;padding:24px}}\
+.box{{max-width:420px;margin:8vh auto;background:#1d1d1d;border-radius:10px;padding:20px}}\
+h1{{font-size:20px;margin:0 0 14px}}label{{display:block;margin:12px 0 4px;color:#bbb;font-size:14px}}\
+input[type=password],input[type=email]{{width:100%;box-sizing:border-box;padding:11px;font-size:16px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}}\
+input[type=submit]{{width:100%;padding:11px;font-size:16px;border-radius:6px;border:0;background:#ea580c;color:#fff;margin-top:16px}}\
+.warn{{color:#ffb26b}}</style></head><body><div class=\"box\">\
+<h1>Nạp khóa gửi thư (một lần)</h1>{}\
+<form method=\"post\" action=\"/setup-mail\" autocomplete=\"off\">\
+<input type=\"hidden\" name=\"token\" value=\"{}\">\
+<label>Khóa API Resend</label>\
+<input type=\"password\" name=\"api_key\" autocomplete=\"off\" autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\" placeholder=\"re_...\">\
+<label>Địa chỉ gửi</label>\
+<input type=\"email\" name=\"from\" value=\"no-reply@toanm.ap.vn\" autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\">\
+<input type=\"submit\" value=\"Lưu khóa và gửi thư thử\" onclick=\"this.disabled=true;this.value=\'Đang gửi thư thử, chờ tối đa 15 giây...\';this.form.submit();\"></form><p style=\"color:#bbb;font-size:13px\">Địa chỉ gửi phải thuộc domain đã verify trên Resend. Khóa sai thì chưa lưu gì, sửa rồi thử lại được.</p></div></body></html>",
+        if msg.is_empty() { String::new() } else { format!("<p class=\"warn\">{}</p>", lite::esc(msg)) },
+        lite::esc(token)
+    ))
+}
+
+fn setup_resp(status: StatusCode, body: Html<String>) -> Response {
+    let mut resp = (status, body).into_response();
+    resp.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    resp
+}
+
+#[derive(Deserialize)]
+pub struct SetupQuery {
+    token: Option<String>,
+}
+
+pub async fn setup_get(State(app): State<App>, headers: axum::http::HeaderMap, Query(q): Query<SetupQuery>) -> Response {
+    let token = q.token.as_deref().unwrap_or("");
+    let ip = client_ip(&headers);
+    if setup_blocked(&app.auth, &ip) {
+        return setup_resp(StatusCode::TOO_MANY_REQUESTS, Html("Quá nhiều lượt thử, chờ 10 phút.".into()));
+    }
+    match setup_token_ok(&app.auth, token) {
+        None => setup_resp(StatusCode::NOT_FOUND, Html("Không có trang này".into())),
+        Some(true) => setup_resp(StatusCode::OK, setup_page(token, "")),
+        Some(false) => {
+            setup_fail(&app.auth, &ip);
+            setup_resp(StatusCode::FORBIDDEN, Html("Không được phép".into()))
+        }
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SetupForm {
+    token: Option<String>,
+    api_key: Option<String>,
+    from: Option<String>,
+}
+
+/// Ghi mail vào auth.json giữ nguyên allowlist + trường lạ, nguyên tử, 600.
+/// Trả Err(()) nếu không ghi được (token vẫn còn để thử lại).
+fn write_mail_cfg(auth: &Auth, api_key: &str, from: &str) -> Result<(), ()> {
+    let mut root: serde_json::Value = match std::fs::read_to_string(&auth.cfg_path) {
+        Ok(s) => serde_json::from_str(&s).ok().filter(|v: &serde_json::Value| v.is_object()).ok_or(())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => serde_json::json!({ "emails": auth.emails }),
+        Err(_) => return Err(()),
+    };
+    root["mail"] = serde_json::json!({ "provider": "resend", "api_key": api_key, "from": from });
+    let text = serde_json::to_string_pretty(&root).map_err(|_| ())?;
+    let tmp = auth.cfg_path.with_file_name(format!(".auth.json.tmp-{}", hex(&rand_bytes(6))));
+    {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp).map_err(|_| ())?;
+        if std::io::Write::write_all(&mut f, text.as_bytes()).and_then(|_| f.sync_all()).is_err() {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(());
+        }
+    }
+    std::fs::rename(&tmp, &auth.cfg_path).map_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&auth.cfg_path, std::fs::Permissions::from_mode(0o600));
+        if let Some(dir) = auth.cfg_path.parent() {
+            if let Ok(d) = std::fs::File::open(dir) {
+                let _ = d.sync_all();
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn setup_post(State(app): State<App>, headers: axum::http::HeaderMap, Form(f): Form<SetupForm>) -> Response {
+    // Tuần tự hoá toàn bộ kiểm -> thư thử -> ghi -> tiêu token (chống race).
+    let _guard = app.auth.state.setup_lock.lock().await;
+    let token = f.token.as_deref().unwrap_or("");
+    let ip = client_ip(&headers);
+    if setup_blocked(&app.auth, &ip) {
+        return setup_resp(StatusCode::TOO_MANY_REQUESTS, Html("Quá nhiều lượt thử, chờ 10 phút.".into()));
+    }
+    match setup_token_ok(&app.auth, token) {
+        None => return setup_resp(StatusCode::NOT_FOUND, Html("Không có trang này".into())),
+        Some(false) => {
+            setup_fail(&app.auth, &ip);
+            return setup_resp(StatusCode::FORBIDDEN, Html("Không được phép".into()));
+        }
+        Some(true) => {}
+    }
+    if !origin_ok(&headers) {
+        return setup_resp(StatusCode::FORBIDDEN, Html("Không được phép".into()));
+    }
+    if !setup_rate_ok(&app.auth, &client_ip(&headers)) {
+        return setup_resp(StatusCode::TOO_MANY_REQUESTS, setup_page(token, "Quá nhiều lượt thử, chờ 10 phút rồi thử lại."));
+    }
+    // Dán gãy dòng/thừa khoảng trắng: bỏ mọi whitespace trong khóa.
+    let api_key: String = f.api_key.as_deref().unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect();
+    let from = f.from.as_deref().unwrap_or("").trim();
+    if !(api_key.starts_with("re_") && (11..=200).contains(&api_key.len()) && api_key.chars().all(|c| c.is_ascii_graphic())) {
+        return setup_resp(StatusCode::BAD_REQUEST, setup_page(token, "Khóa API không hợp lệ: khóa Resend bắt đầu bằng re_."));
+    }
+    let from_l = from.to_ascii_lowercase();
+    let from_ok = from.len() <= 254 && from.matches('@').count() == 1
+        && from.rsplit('@').next().map(|d| d == "toanm.ap.vn" || d.ends_with(".toanm.ap.vn")).unwrap_or(false)
+        && !from_l.contains("resend.dev") && from.chars().all(|c| c.is_ascii_graphic());
+    if !from_ok {
+        return setup_resp(StatusCode::BAD_REQUEST, setup_page(token, "Địa chỉ gửi không hợp lệ: địa chỉ trần, domain đã verify trên Resend."));
+    }
+    let api_key = api_key.as_str();
+    // Gửi thư thử TRƯỚC khi ghi/xóa token: khóa sai/domain chưa verify thì
+    // giữ nguyên token + cấu hình cũ để sửa rồi thử lại.
+    let Some(test_to) = app.auth.emails.first().cloned() else {
+        return setup_resp(StatusCode::INTERNAL_SERVER_ERROR, setup_page(token, "Chưa có email được phép để gửi thư thử."));
+    };
+    let trial = MailCfg { provider: Some("resend".into()), api_key: Some(api_key.to_string()), from: Some(from.to_string()) };
+    if let Err(e) = app.auth.send_via(&trial, &test_to, "Thư thử MTV", "Khóa gửi thư MTV đã nạp thành công. Đây là thư thử.").await {
+        eprintln!("auth: setup-mail thư thử thất bại: {e}");
+        let hint = if e.contains("401") { "khóa sai hoặc thiếu quyền gửi" }
+            else if e.contains("403") { "domain/địa chỉ gửi chưa verify, hoặc khóa giới hạn domain khác" }
+            else if e.contains("422") { "địa chỉ gửi sai định dạng" } else { "kiểm tra lại khóa và domain" };
+        return setup_resp(StatusCode::BAD_REQUEST, setup_page(token, &format!("Gửi thư thử thất bại ({e}): {hint}. Chưa lưu gì, sửa rồi thử lại.")));
+    }
+    {
+        let mut st = app.auth.state.mail_status.lock().unwrap();
+        st.0 = Some(now_secs());
+        st.1 = None;
+    }
+    // Tiêu token bằng rename nguyên tử TRƯỚC khi ghi: crash giữa chừng thì
+    // endpoint đóng (fail-closed), ghi hỏng thì rename trả để thử lại.
+    let claimed = setup_token_path(&app.auth).with_file_name(format!(".setup-token.claimed-{}", hex(&rand_bytes(6))));
+    if std::fs::rename(setup_token_path(&app.auth), &claimed).is_err() {
+        eprintln!("auth: setup-mail không tiêu được token (rename), từ chối ghi");
+        return setup_resp(StatusCode::INTERNAL_SERVER_ERROR, setup_page(token, "Máy chủ không ghi được cấu hình, thử lại."));
+    }
+    if write_mail_cfg(&app.auth, api_key, from).is_err() {
+        eprintln!("auth: setup-mail ghi cấu hình thất bại, trả token");
+        let _ = std::fs::rename(&claimed, setup_token_path(&app.auth));
+        return setup_resp(StatusCode::INTERNAL_SERVER_ERROR, setup_page(token, "Máy chủ không ghi được cấu hình, thử lại."));
+    }
+    let token_deleted = std::fs::remove_file(&claimed).is_ok();
+    if !token_deleted {
+        eprintln!("auth: CẢNH BÁO setup-mail không xóa được file token, endpoint còn sống");
+    }
+    *app.auth.mail.lock().unwrap() = Some(MailCfg {
+        provider: Some("resend".into()),
+        api_key: Some(api_key.to_string()),
+        from: Some(from.to_string()),
+    });
+    eprintln!("auth: setup-mail đã nạp khóa gửi thư, token đã xóa: {token_deleted}");
+    setup_resp(StatusCode::OK, Html(
+        "<!DOCTYPE html><html lang=\"vi\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta name=\"robots\" content=\"noindex,nofollow,noarchive\"><title>Xong - MTV</title></head>\
+<body style=\"font-family:-apple-system,Helvetica,Arial,sans-serif;background:#111;color:#eee;padding:24px\">\
+<p>Đã lưu khóa gửi thư và gửi thư thử thành công. Trang nạp khóa đã tự đóng. <a style=\"color:#ffb26b\" href=\"/login\">Tới trang đăng nhập</a></p></body></html>".into(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,7 +847,8 @@ mod tests {
     fn test_auth() -> Arc<Auth> {
         Arc::new(Auth {
             emails: vec!["a@example.com".into()],
-            mail: Some(MailCfg { provider: Some("resend".into()), api_key: Some("test".into()), from: Some("MTV <mtv@mail.example.com>".into()) }),
+            mail: Mutex::new(Some(MailCfg { provider: Some("resend".into()), api_key: Some("test".into()), from: Some("MTV <mtv@mail.example.com>".into()) })),
+            cfg_path: std::path::PathBuf::from("/nonexistent/auth.json"),
             secret: b"0123456789abcdef0123456789abcdef".to_vec(),
             client: reqwest::Client::new(),
             state: AuthState::default(),
@@ -592,7 +861,7 @@ mod tests {
         let s = a.make_session("a@example.com");
         assert!(!s.contains("a@example.com"));
         assert_eq!(a.session_email(Some(&format!("x=1; {COOKIE_NAME}={s}"))).as_deref(), Some("a@example.com"));
-        let bad = format!("{}0", &s[..s.len() - 1]);
+        let bad = format!("{}{}", &s[..s.len() - 1], if s.ends_with('0') { "1" } else { "0" });
         assert!(a.session_email(Some(&format!("{COOKIE_NAME}={bad}"))).is_none());
         // Cookie trùng tên bị từ chối.
         assert!(a.session_email(Some(&format!("{COOKIE_NAME}={s}; {COOKIE_NAME}={s}"))).is_none());
@@ -642,6 +911,41 @@ mod tests {
         assert_eq!(safe_next(Some("/x\r\nSet-Cookie: y")), "/");
         assert_eq!(safe_next(Some("https://evil.example")), "/");
         assert_eq!(safe_next(None), "/");
+    }
+
+    #[test]
+    fn setup_mail_token_and_write_preserve_allowlist() {
+        let dir = std::env::temp_dir().join(format!("mtv-setup-test-{}", hex(&rand_bytes(6))));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("auth.json");
+        std::fs::write(&cfg, r#"{"emails":["a@example.com"],"extra":1}"#).unwrap();
+        let mut a = test_auth();
+        let auth = Arc::get_mut(&mut a).unwrap();
+        auth.cfg_path = cfg.clone();
+        // Chưa có file token: endpoint đóng.
+        assert_eq!(setup_token_ok(&a, "bat-ky"), None);
+        let token = hex(&rand_bytes(32));
+        std::fs::write(dir.join("setup-token"), &token).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(dir.join("setup-token"), std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert_eq!(setup_token_ok(&a, &token), Some(true));
+        assert_eq!(setup_token_ok(&a, "sai-token-sai-token-sai-token-0000"), Some(false));
+        // Ghi khóa giữ nguyên allowlist + trường lạ.
+        write_mail_cfg(&a, "re_testkey123", "no-reply@toanm.ap.vn").unwrap();
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(v["emails"][0], "a@example.com");
+        assert_eq!(v["extra"], 1);
+        assert_eq!(v["mail"]["provider"], "resend");
+        assert_eq!(v["mail"]["from"], "no-reply@toanm.ap.vn");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&cfg).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]

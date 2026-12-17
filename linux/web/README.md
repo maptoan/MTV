@@ -68,13 +68,24 @@ tự tạo thư mục trước):
 ```json
 {
   "emails": ["maptoan@gmail.com", "toanmapct@gmail.com", "dotoan@nhiettam.vn"],
-  "mail": { "provider": "resend", "api_key": "<khóa chỉ-gửi>", "from": "MTV <mtv@mail.toanm.ap.vn>" }
+  "mail": { "provider": "resend", "api_key": "<khóa chỉ-gửi>", "from": "no-reply@toanm.ap.vn" }
 }
 ```
 
 - `from` bắt buộc domain đã verify trên Resend (SPF/DKIM); địa chỉ test
   `resend.dev` bị từ chối, trang báo tạm ngưng thay vì mở tự do.
-- Đổi email / xoay khóa: sửa file + `systemctl restart mtv-web`.
+- Nạp/xoay khóa không chạm khóa qua chat: sinh token trên Oracle
+  (`openssl rand -hex 32` ghi `/var/lib/mtv-web/setup-token`, `chown` theo
+  user service `mtv-web`, quyền 600), mở
+  `https://mtv.toanm.ap.vn/setup-mail?token=<token>`, dán khóa Resend
+  (chỉ-gửi, giới hạn domain khớp `from` nếu có). Trang gửi thư thử trước:
+  khóa sai/domain chưa verify thì chưa lưu gì và token còn để thử lại;
+  thành công thì ghi `auth.json` giữ nguyên allowlist, xóa token, không
+  cần restart. Token hết hạn sau 60 phút (tự xóa); không dùng nữa thì
+  xóa file token ngay.
+  Chẩn đoán: 404 = chưa có/không đọc được token (kiểm owner), 403 = token
+  sai, 429 = quá lượt chờ 10 phút. Sau nạp mở lại `/setup-mail` phải 404.
+- Đổi email: sửa file + `systemctl restart mtv-web`.
 - Thu hồi mọi phiên: xóa `/var/lib/mtv-web/session-secret` + restart.
   Đăng xuất thu hồi đúng phiên của thiết bị đó.
 - Chẩn đoán gửi thư: `journalctl -u mtv-web` (lý do + mã HTTP Resend,

@@ -564,7 +564,7 @@ async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) 
     let path = req.uri().path().to_string();
     // Khóa đăng nhập mã email cho hostname công cộng; Tailscale nội bộ giữ nguyên.
     let public = auth::is_public(host, req.headers());
-    if public && !matches!(path.as_str(), "/robots.txt" | "/login" | "/login/verify" | "/logout") {
+    if public && !matches!(path.as_str(), "/robots.txt" | "/login" | "/login/verify" | "/logout" | "/setup-mail") {
         let cookie = req.headers().get(header::COOKIE).and_then(|v| v.to_str().ok());
         if app.auth.session_email(cookie).is_none() {
             let mut resp = if path.starts_with("/api/") || path.starts_with("/player/") || path.starts_with("/assets/") {
@@ -621,6 +621,7 @@ fn router(app: App) -> Router {
         .route("/login", get(auth::login_get).post(auth::login_post))
         .route("/login/verify", post(auth::login_verify))
         .route("/logout", get(auth::logout))
+        .route("/setup-mail", get(auth::setup_get).post(auth::setup_post))
         .route("/api/sites", get(api_sites))
         .route("/api/home", get(api_home))
         .route("/api/search", get(api_search))
