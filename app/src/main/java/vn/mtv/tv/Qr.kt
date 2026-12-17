@@ -9,7 +9,7 @@ import android.widget.LinearLayout
 /**
  * Tạo mã QR (chế độ byte, mức sửa lỗi M, phiên bản 1–10 — đủ cho địa chỉ trong mạng nhà) theo tiêu chuẩn ISO/IEC 18004, cách
  * làm của thư viện QR Code generator (Nayuki, MIT). Dùng cho hộp «Gửi danh sách kênh tới máy này»: địa chỉ tivi đổi theo mạng
- * nên không vẽ sẵn được như mã của màn «Mời bạn bè». Có test đọc lại bằng zxing (QrTest).
+ * nên không vẽ sẵn được. Có test đọc lại bằng zxing (QrTest).
  */
 object Qr {
     private val ECC_PER_BLOCK = intArrayOf(-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26)

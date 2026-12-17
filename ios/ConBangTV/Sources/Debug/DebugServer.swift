@@ -39,9 +39,6 @@ final class DebugServer {
     private let queue = DispatchQueue(label: "vn.chimto.debug")
     private(set) var state = "chưa chạy"
 
-    /// /go?to=invite: bảng Cài đặt mở xong thì vào thẳng màn «Cài lên tivi» (SettingsView.debugOpenInvite đọc rồi xoá cờ).
-    static var openInvite = false
-
     var addressText: String { "http://\(Self.wifiAddress() ?? "?"):\(port)  (\(state))" }
 
     /// Máy ảo: SwiftUI chỉ dựng cây trợ năng khi có công cụ trợ năng / tự động hoá đang chạy, nên /ui và /press không thấy
@@ -621,12 +618,6 @@ enum DebugRoutes {
             guard let u = q["url"] else { return .text("thiếu url", status: 400) }
             app.selectSite(u)
         case "settings": app.sheet = .settings
-        case "invite":
-            // Cài đặt → «Cài lên tivi» (SettingsView.debugOpenInvite đọc cờ này lúc bảng Cài đặt hiện). Chỉ mở được khi dòng
-            // «Cài lên tivi…» đã nằm trong màn hình (iPad); trên iPhone dòng đó ở dưới mép, chưa được dựng → dùng
-            // /go?to=settings, /scroll?dir=bottom rồi /press?partial=1&label=Cài lên tivi (đã thử trên iPhone iOS 15.8)
-            DebugServer.openInvite = true
-            app.sheet = .settings
         case "sites": app.sheet = .sites
         case "browse":
             Router.browse(q["url"] ?? Prefs.baseUrl)
@@ -635,7 +626,7 @@ enum DebugRoutes {
         case "update":
             app.checkUpdate(manual: true)
         default:
-            return .text("to=? (home, agree, menu, film, play, resume, back, search, site, settings, invite, sites, browse, follows, update)", status: 400)
+            return .text("to=? (home, agree, menu, film, play, resume, back, search, site, settings, sites, browse, follows, update)", status: 400)
         }
         return .json(["ok": true])
     }

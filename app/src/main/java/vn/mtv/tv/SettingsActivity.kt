@@ -13,8 +13,6 @@ import android.widget.Toast
 
 class SettingsActivity : BaseActivity() {
     companion object {
-        const val CONTACT_URL = "https://github.com/maptoan/MTV/issues"
-
         /** "profiles": mở Cài đặt ở mục Người xem (nút "Sửa người xem…" của màn "Ai đang xem?"). */
         const val EXTRA_SECTION = "section"
 
@@ -325,12 +323,6 @@ class SettingsActivity : BaseActivity() {
             showAutoUpdate()
         }
 
-        // Mở trang Telegram ngay trong app (TV thường không có Telegram / trình duyệt riêng)
-        findViewById<TextView>(R.id.btnInvite).apply {
-            text = "${Invite.TITLE} — mã Downloader ${Invite.CODE}"
-            setOnClickListener { InviteActivity.open(this@SettingsActivity) }
-        }
-        findViewById<View>(R.id.btnContact).setOnClickListener { startActivity(WebActivity.intent(this, CONTACT_URL)) }
         findViewById<View>(R.id.btnDisclaimer).setOnClickListener { DisclaimerActivity.open(this, gate = false) }
 
         val version = packageManager.getPackageInfo(packageName, 0).versionName

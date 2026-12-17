@@ -35,13 +35,12 @@ cat > "$ROOT/DEBIAN/control" <<EOF
 Package: mtv
 Version: $VER
 Architecture: $ARCH
-Maintainer: MTV <https://github.com/maptoan/MTV>
+Maintainer: MTV
 Installed-Size: $SIZE
 Depends: libc6 (>= 2.35), libgtk-3-0t64 | libgtk-3-0 (>= 3.24), libwebkit2gtk-4.1-0 (>= 2.36), libgstreamer1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, ca-certificates
 Recommends: libmpv2 | libmpv1, gstreamer1.0-plugins-bad, gstreamer1.0-vaapi | gstreamer1.0-va
 Section: video
 Priority: optional
-Homepage: https://github.com/maptoan/MTV
 Description: MTV - xem phim bằng bàn phím / remote / chuột
  Xem phim hoạt hình 3D (và phim bộ / phim lẻ) từ các trang phim công khai:
  trang chủ tổng hợp mọi nguồn, tìm kiếm, xem tiếp, theo dõi tập mới, người xem
