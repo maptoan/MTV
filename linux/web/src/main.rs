@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod lite;
+
 const LIVE_SITES: &[&str] = &[
     "https://yanhh3d.ee",
     "https://hoathinh3d.ee",
@@ -557,10 +559,17 @@ async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) 
     let mut resp = Response::from_parts(parts, axum::body::Body::from(bytes));
     let h = resp.headers_mut();
     h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    h.insert(header::REFERRER_POLICY, "same-origin".parse().unwrap());
+    h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    if path.starts_with("/lite") {
+        h.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
+    }
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; media-src 'self' https: http: blob:; connect-src 'self' https: http:; frame-src 'self' https: http:; frame-ancestors 'self'; worker-src 'self' blob:"
+        if path.starts_with("/lite") {
+            "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src https:; media-src 'self' https:; frame-src https:; connect-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'"
+        } else {
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; media-src 'self' https: http: blob:; connect-src 'self' https: http:; frame-src 'self' https: http:; frame-ancestors 'self'; worker-src 'self' blob:"
+        }
             .parse()
             .unwrap(),
     );
@@ -570,7 +579,11 @@ async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) 
 
 fn router(app: App) -> Router {
     Router::new()
-        .route("/", get(|| async { Html(SPA) }))
+        .route("/", get(lite::root))
+        .route("/lite", get(lite::lite_home))
+        .route("/lite/search", get(lite::lite_search))
+        .route("/lite/film", get(lite::lite_film))
+        .route("/lite/watch", get(lite::lite_watch))
         .route("/healthz", get(healthz))
         .route("/api/sites", get(api_sites))
         .route("/api/home", get(api_home))
