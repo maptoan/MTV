@@ -452,8 +452,11 @@ pub fn ep_slug(ep_url: &str) -> String {
 /// prefer_embed: trình duyệt không phát HLS gốc (Android/Chrome) → lấy link_embed trước,
 /// bỏ qua link m3u8 đã đệm sẵn và tải lại trang tập.
 pub async fn video_of(src: &EpisodeSource, server: &Server, prefer_embed: bool) -> Result<Video> {
-    if !prefer_embed {
-        if let Some(v) = src.links.get(&server.kind) {
+    if let Some(v) = src.links.get(&server.kind) {
+        // Link đệm sẵn chỉ dùng khi khớp loại muốn lấy: nguồn API đệm sẵn cả
+        // m3u8 lẫn embed theo kind, nguồn Next.js chỉ đệm m3u8 của server hiện tại.
+        let cached_hls = v.url.split('?').next().unwrap_or("").to_ascii_lowercase().ends_with(".m3u8");
+        if !prefer_embed || !cached_hls {
             return Ok(v.clone());
         }
     }
