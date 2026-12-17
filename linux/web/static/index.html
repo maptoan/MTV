@@ -39,7 +39,9 @@
 <main id="app"><p class="muted">Đang tải…</p></main>
 <script>
 const app=document.getElementById('app');
-const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const enc=s=>{try{return encodeURIComponent(String(s==null?'':s)).replace(/'/g,'%27')}catch(e){return ''}};
+const safeUrl=u=>{try{const x=new URL(String(u==null?'':u),location.href);if(x.protocol!=='https:'&&x.protocol!=='http:')return '#';x.username='';x.password='';return x.href}catch(e){return '#'}};
 let curFilm=null, curEp=null, curServers=[], saveTimer=null;
 async function api(path){const r=await fetch(path);if(r.status===401){location.href='/login?next='+encodeURIComponent(location.pathname);throw new Error('Cần đăng nhập')}const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Lỗi '+r.status));return j}
 function filmCard(f,chip){return `<div class="card" onclick="film(decodeURIComponent('${enc(f.url)}'))">${f.poster?`<img loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(f.poster)}" alt="">`:''}<div>${esc(f.title)}${f.badge?`<br><span class="badge">${esc(f.badge)}</span>`:''}${chip?`<br><span class="muted">${esc(chip)}</span>`:''}</div></div>`}

@@ -431,7 +431,7 @@ pub fn parse_source(doc: &Doc, data: &NextData, ep_url: &str) -> Result<EpisodeS
     let cur = current_server(&ep);
     let mut links = HashMap::new();
     if !cur.is_empty() {
-        if let Some(v) = video_of_ep(&ep, &origin_of(doc)) {
+        if let Some(v) = video_of_ep(&ep, &origin_of(doc), false) {
             links.insert(cur, v);
         }
     }
@@ -449,15 +449,19 @@ pub fn ep_slug(ep_url: &str) -> String {
 }
 
 /// Link video của một server: đã có sẵn thì dùng, không thì mở trang tập với ?server=… để lấy.
-pub async fn video_of(src: &EpisodeSource, server: &Server) -> Result<Video> {
-    if let Some(v) = src.links.get(&server.kind) {
-        return Ok(v.clone());
+/// prefer_embed: trình duyệt không phát HLS gốc (Android/Chrome) → lấy link_embed trước,
+/// bỏ qua link m3u8 đã đệm sẵn và tải lại trang tập.
+pub async fn video_of(src: &EpisodeSource, server: &Server, prefer_embed: bool) -> Result<Video> {
+    if !prefer_embed {
+        if let Some(v) = src.links.get(&server.kind) {
+            return Ok(v.clone());
+        }
     }
     let r = http::get(&format!("{}?server={}", src.ep_url, form_encoded(&server.kind)), &[]).await?;
     let doc = Doc::parse(&r.body(), &r.url);
     let ep = data(&doc).and_then(|d| episode_data(&d)).ok_or_else(|| Error::app("Không đọc được trang tập phim"))?;
     // Tập chưa có trên server này thì trang tự mở server khác → coi như chưa có
-    match video_of_ep(&ep, &origin_of(&doc)) {
+    match video_of_ep(&ep, &origin_of(&doc), prefer_embed) {
         Some(video) if current_server(&ep) == server.kind => Ok(video),
         _ => Err(Error::App(format!("Server \"{}\" chưa có video cho tập này", server.label))),
     }
@@ -472,9 +476,10 @@ fn current_server(ep: &Obj) -> String {
 }
 
 /// Server riêng của trang ("HD") cho link dạng /public/m3u8/… (cùng tên miền) và phụ đề rời.
-fn video_of_ep(ep: &Obj, origin: &str) -> Option<Video> {
+fn video_of_ep(ep: &Obj, origin: &str, prefer_embed: bool) -> Option<Video> {
     let v = json::obj(Some(ep), "video")?;
-    let link = ne(&jstr(v, "link_m3u8")).or_else(|| ne(&jstr(v, "link_embed")))?;
+    let (first, second) = if prefer_embed { ("link_embed", "link_m3u8") } else { ("link_m3u8", "link_embed") };
+    let link = ne(&jstr(v, first)).or_else(|| ne(&jstr(v, second)))?;
     let url = abs(origin, &link)?;
     Some(Video { url, subtitle: subtitle(json::arr(Some(v), "subtitles"), origin), file: false, ..Default::default() })
 }
@@ -762,6 +767,6 @@ mod tests {
         send(home(Home::default(), ""));
         send(filters(""));
         send(detail(FilmDetail::default(), &d, "", ""));
-        send(video_of(&src, &sv));
+        send(video_of(&src, &sv, true));
     }
 }

@@ -24,6 +24,20 @@ pub fn old_ios_safari(ua: &str) -> bool {
     major.parse::<u32>().map(|v| v <= 13).unwrap_or(false)
 }
 
+/// Trình duyệt phát HLS gốc bằng thẻ <video>: Safari (iOS/macOS) và mọi trình duyệt
+/// trên iOS/iPadOS (đều WebKit). Android/Chrome/Firefox/Edge desktop thì không.
+pub fn native_hls(ua: &str) -> bool {
+    if ua.contains("iPhone") || ua.contains("iPad") || ua.contains("iPod") {
+        return true;
+    }
+    ua.contains("Safari/")
+        && !ua.contains("Chrome/")
+        && !ua.contains("Chromium/")
+        && !ua.contains("Edg/")
+        && !ua.contains("OPR/")
+        && !ua.contains("Android")
+}
+
 fn page(title: &str, body: &str) -> Html<String> {
     Html(format!(
         "<!DOCTYPE html><html lang=\"vi\"><head><meta charset=\"utf-8\">\
@@ -172,7 +186,9 @@ pub async fn lite_film(State(app): State<App>, Query(q): Query<Q>) -> Html<Strin
     }
 }
 
-pub async fn lite_watch(State(app): State<App>, Query(q): Query<Q>) -> Html<String> {
+pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Query<Q>) -> Html<String> {
+    let ua = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let can_hls = native_hls(ua);
     let ep = match check_user_url(q.ep.as_deref().unwrap_or("")) {
         Ok(u) => u,
         Err(e) => return err_page(&e.1),
@@ -203,10 +219,13 @@ pub async fn lite_watch(State(app): State<App>, Query(q): Query<Q>) -> Html<Stri
         return page("Xem phim", &body);
     }
     let ep_host0 = cbtv::site::host_of(&ep).unwrap_or_default();
+    // Không phát HLS gốc (Android/Chrome desktop): mặc định máy chủ nhúng trước,
+    // HLS vẫn chọn tay được ở hàng đổi máy chủ. Safari giữ HLS trước, trừ VSMOV.
+    let prefer_embed = want.is_empty() && (!can_hls || ep_host0.contains("vsmov"));
     let server = src.servers.iter().find(|s| s.kind == want)
-        .or_else(|| if want.is_empty() && ep_host0.contains("vsmov") { src.servers.iter().find(|s| s.kind.contains("embed")) } else { None })
+        .or_else(|| if prefer_embed { src.servers.iter().find(|s| s.kind.contains("embed")) } else { None })
         .or_else(|| src.servers.first()).cloned();
-    let video = match cbtv::site::video_of(&src, server.as_ref()).await {
+    let video = match cbtv::site::video_of_pref(&src, server.as_ref(), !can_hls).await {
         Ok(v) => v,
         Err(e) => return err_page(&cbtv::util::friendly(&e)),
     };
@@ -223,6 +242,14 @@ pub async fn lite_watch(State(app): State<App>, Query(q): Query<Q>) -> Html<Stri
             format!("/api/manifest?token={}", app.issue(&video.url, &ep, "manifest"))
         };
         let track = video.subtitle.as_ref().map(|u| format!("<track kind=\"subtitles\" srclang=\"vi\" label=\"Phụ đề\" src=\"/api/sub?token={}\" default>", app.issue(u, &ep, "sub"))).unwrap_or_default();
+        if !can_hls {
+            let has_embed = src.servers.len() > 1 && src.servers.iter().any(|s| s.kind.contains("embed"));
+            body.push_str(if has_embed {
+                "<p class=\"warn\">Trình duyệt này không phát trực tiếp định dạng HLS. Hãy đổi máy chủ phát phía trên sang trình phát nhúng, hoặc mở <a href=\"/?full=1\">bản đầy đủ</a>.</p>"
+            } else {
+                "<p class=\"warn\">Trình duyệt này không phát trực tiếp định dạng HLS. Hãy mở <a href=\"/?full=1\">bản đầy đủ</a> để xem phim này.</p>"
+            });
+        }
         body.push_str(&format!("<video controls playsinline webkit-playsinline preload=\"metadata\" referrerpolicy=\"no-referrer\" src=\"{}\">{}</video>", esc(&vsrc), track));
         if ep_host.contains("vsmov") {
             body.push_str("<p class=\"warn\">Nguồn này dùng đoạn phim ngụy trang, Safari đời cũ thường không phát được. Hãy thử máy chủ phát khác hoặc bản đầy đủ trên máy mới.</p>");
@@ -274,6 +301,15 @@ mod lite_tests {
         assert!(old_ios_safari("Mozilla/5.0 (iPad; CPU OS 13_7 like Mac OS X) AppleWebKit/605.1.15 Version/13.1.2 Safari/604.1"));
         assert!(!old_ios_safari("Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 Version/17.4 Mobile/15E148 Safari/604.1"));
         assert!(!old_ios_safari("Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile Safari/537.36"));
+    }
+
+    #[test]
+    fn ua_native_hls() {
+        assert!(native_hls("Mozilla/5.0 (iPhone; CPU iPhone OS 12_5_7 like Mac OS X) AppleWebKit/605.1.15 Version/12.1.2 Mobile/15E148 Safari/604.1"));
+        assert!(native_hls("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Version/17.4 Safari/605.1.15"));
+        assert!(!native_hls("Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"));
+        assert!(!native_hls("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0"));
+        assert!(!native_hls("Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0"));
     }
 
     #[test]

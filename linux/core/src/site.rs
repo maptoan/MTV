@@ -891,6 +891,12 @@ pub fn parse_source(doc: &Doc, ep_url: &str) -> EpisodeSource {
 
 /// Hỏi player.php địa chỉ trình phát nhúng (iframe) của một server (trang Next.js / API: link .m3u8 / iframe).
 pub async fn video_of(src: &EpisodeSource, server: Option<&Server>) -> Result<Video> {
+    video_of_pref(src, server, false).await
+}
+
+/// Như video_of, nhưng prefer_embed lấy trình phát nhúng trước HLS
+/// (trình duyệt không phát HLS gốc: Android/Chrome desktop ở bản web nhẹ).
+pub async fn video_of_pref(src: &EpisodeSource, server: Option<&Server>, prefer_embed: bool) -> Result<Video> {
     // Server dự phòng KKPhim / NguonC: link có sẵn (kk_phim::attach)
     if let Some(s) = server {
         if kk_phim::is_backup(&s.kind) {
@@ -901,7 +907,7 @@ pub async fn video_of(src: &EpisodeSource, server: Option<&Server>) -> Result<Vi
     }
     if src.next {
         let Some(s) = server else { return Err(Error::app("Không có server")) };
-        return next_site::video_of(src, s).await;
+        return next_site::video_of(src, s, prefer_embed).await;
     }
     let (Some(server), Some(player)) = (server, src.player_url.as_ref()) else {
         return match &src.direct_embed {
