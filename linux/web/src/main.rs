@@ -7,7 +7,7 @@ use axum::{
     http::{header, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Json, Response},
-    routing::get,
+    routing::{get, post},
     Router,
 };
 use cbtv::models::*;
@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+mod auth;
 mod lite;
 
 const LIVE_SITES: &[&str] = &[
@@ -54,6 +55,7 @@ struct App {
     tokens: Arc<Mutex<HashMap<String, TokenEntry>>>,
     home_cache: Arc<Mutex<Option<(Instant, Value)>>>,
     bytes: Arc<AtomicU64>,
+    auth: Arc<auth::Auth>,
 }
 
 fn now_token() -> String {
@@ -333,10 +335,13 @@ struct Q {
     full: Option<String>,
     sub: Option<String>,
     direct: Option<String>,
+    next: Option<String>,
 }
 
 async fn healthz(State(app): State<App>) -> Json<Value> {
-    Json(json!({ "ok": true, "version": cbtv::version(), "bytesServed": app.bytes.load(Ordering::Relaxed) }))
+    let (last_ok, last_err) = app.auth.state.mail_status.lock().unwrap().clone();
+    Json(json!({ "ok": true, "version": cbtv::version(), "bytesServed": app.bytes.load(Ordering::Relaxed),
+        "mailLastOkAt": last_ok, "mailLastError": last_err }))
 }
 
 async fn api_sites() -> Json<Value> {
@@ -557,6 +562,25 @@ async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) 
     }
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    // Khóa đăng nhập mã email cho hostname công cộng; Tailscale nội bộ giữ nguyên.
+    let public = auth::is_public(host, req.headers());
+    if public && !matches!(path.as_str(), "/robots.txt" | "/login" | "/login/verify" | "/logout") {
+        let cookie = req.headers().get(header::COOKIE).and_then(|v| v.to_str().ok());
+        if app.auth.session_email(cookie).is_none() {
+            let mut resp = if path.starts_with("/api/") || path.starts_with("/player/") || path.starts_with("/assets/") {
+                (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Cần đăng nhập" }))).into_response()
+            } else {
+                let next = path.clone();
+                let enc: String = url::form_urlencoded::byte_serialize(next.as_bytes()).collect();
+                (StatusCode::SEE_OTHER, [(header::LOCATION, format!("/login?next={enc}"))]).into_response()
+            };
+            let h = resp.headers_mut();
+            h.insert("x-robots-tag", X_ROBOTS_TAG.parse().unwrap());
+            h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+            eprintln!("{} {} {} auth", method, path, resp.status().as_u16());
+            return resp;
+        }
+    }
     let t0 = Instant::now();
     let resp = next.run(req).await;
     let (mut parts, body) = resp.into_parts();
@@ -568,7 +592,7 @@ async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) 
     h.insert("x-robots-tag", X_ROBOTS_TAG.parse().unwrap());
     h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
-    if path.starts_with("/lite") {
+    if public || path.starts_with("/lite") {
         h.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
     }
     h.insert(
@@ -594,6 +618,9 @@ fn router(app: App) -> Router {
         .route("/lite/watch", get(lite::lite_watch))
         .route("/healthz", get(healthz))
         .route("/robots.txt", get(robots_txt))
+        .route("/login", get(auth::login_get).post(auth::login_post))
+        .route("/login/verify", post(auth::login_verify))
+        .route("/logout", get(auth::logout))
         .route("/api/sites", get(api_sites))
         .route("/api/home", get(api_home))
         .route("/api/search", get(api_search))
@@ -627,6 +654,7 @@ async fn main() {
         tokens: Arc::new(Mutex::new(HashMap::new())),
         home_cache: Arc::new(Mutex::new(None)),
         bytes: Arc::new(AtomicU64::new(0)),
+        auth: auth::Auth::load(),
     };
     let binds = std::env::var("MTV_WEB_BIND").unwrap_or_else(|_| "127.0.0.1:8080,100.74.146.4:8080".into());
     let mut servers = Vec::new();
@@ -683,7 +711,7 @@ mod tests {
         let s = strip_ads(m);
         assert!(!s.contains("segment_0001"), "{s}");
         assert!(s.contains("seg1.ts") && s.contains("seg2.ts") && s.contains("#EXT-X-ENDLIST"));
-        let app = App { sem: Arc::new(tokio::sync::Semaphore::new(4)), meta_sem: Arc::new(tokio::sync::Semaphore::new(2)), tokens: Arc::new(Mutex::new(HashMap::new())), home_cache: Arc::new(Mutex::new(None)), bytes: Arc::new(AtomicU64::new(0)) };
+        let app = App { sem: Arc::new(tokio::sync::Semaphore::new(4)), meta_sem: Arc::new(tokio::sync::Semaphore::new(2)), tokens: Arc::new(Mutex::new(HashMap::new())), home_cache: Arc::new(Mutex::new(None)), bytes: Arc::new(AtomicU64::new(0)), auth: auth::Auth::load() };
         let r = rewrite_manifest(&app, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n720/index.m3u8\n#EXTINF:6,\nseg.ts\n", "https://cdn.example.com/a/master.m3u8", "https://yanhh3d.ee/x");
         assert!(r.contains("/api/manifest?token="), "{r}");
         assert!(r.contains("https://cdn.example.com/a/seg.ts"), "{r}");

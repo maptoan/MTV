@@ -1,0 +1,654 @@
+//! Khóa đăng nhập mã email tự chủ cho hostname công cộng (mtv.toanm.ap.vn qua tunnel).
+//! Đường Tailscale nội bộ giữ nguyên: phân biệt bằng Host đã chốt + header Cloudflare
+//! (ingress tunnel chỉ khớp mtv.toanm.ap.vn, Host lạ rơi catch-all 404; origin chỉ
+//! bind loopback + IP Tailscale nên không ai ngoài tailnet chạm thẳng origin được).
+//! Chưa cấu hình khóa gửi thư -> trang đăng nhập báo tạm ngưng, không mở tự do.
+//! Panel rà soát 17/12/2026 (2 vai): đặt chỗ trước khi gửi, gửi bất đồng bộ chống
+//! lộ timing, CSRF gắn trình duyệt + Origin, cookie __Host-, thu hồi phiên khi
+//! đăng xuất, safe_next allowlist, no-store hostname công cộng.
+
+use super::*;
+use axum::extract::Form;
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+type HmacSha256 = Hmac<Sha256>;
+
+pub const PUBLIC_HOST: &str = "mtv.toanm.ap.vn";
+const SESSION_TTL_SECS: u64 = 24 * 3600;
+const CODE_TTL: Duration = Duration::from_secs(600);
+const RESEND_COOLDOWN: Duration = Duration::from_secs(60);
+const MAX_ATTEMPTS_PER_CODE: u32 = 5;
+const MAX_GUESSES_PER_EMAIL_HOUR: usize = 10;
+const MAX_CODES_PER_EMAIL: usize = 3;
+const MAX_SEND_PER_EMAIL_HOUR: usize = 5;
+const MAX_SEND_PER_IP_HOUR: usize = 10;
+const MAX_VERIFY_PER_IP_10MIN: usize = 30;
+const COOKIE_NAME: &str = "__Host-mtv_session";
+const CSRF_COOKIE: &str = "__Host-mtv_csrf";
+
+#[derive(Clone, serde::Deserialize, Default)]
+pub struct MailCfg {
+    pub provider: Option<String>,
+    pub api_key: Option<String>,
+    pub from: Option<String>,
+}
+
+#[derive(Clone, serde::Deserialize, Default)]
+pub struct AuthCfg {
+    pub emails: Vec<String>,
+    pub mail: Option<MailCfg>,
+}
+
+struct CodeEntry {
+    hash: [u8; 32],
+    exp: Instant,
+    attempts: u32,
+}
+
+#[derive(Default)]
+pub struct AuthState {
+    codes: Mutex<HashMap<String, Vec<CodeEntry>>>,
+    last_sent: Mutex<HashMap<String, Instant>>,
+    sends: Mutex<Vec<(Instant, String, String)>>,   // (lúc, email, ip)
+    guesses: Mutex<Vec<(Instant, String)>>,         // (lúc, email) đoán sai
+    verifies: Mutex<Vec<(Instant, String)>>,        // (lúc, ip)
+    revoked: Mutex<HashSet<String>>,                // jti đã đăng xuất
+    pub mail_status: Mutex<(Option<u64>, Option<String>)>, // (lần gửi ok cuối, lỗi cuối)
+}
+
+pub struct Auth {
+    emails: Vec<String>,
+    mail: Option<MailCfg>,
+    secret: Vec<u8>,
+    client: reqwest::Client,
+    pub state: AuthState,
+}
+
+fn rand_bytes(n: usize) -> Vec<u8> {
+    use std::io::Read;
+    let mut buf = vec![0u8; n];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut buf))
+        .expect("/dev/urandom không đọc được: từ chối cấp mã/phiên yếu");
+    buf
+}
+
+fn hmac(secret: &[u8], msg: &[u8]) -> [u8; 32] {
+    let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC nhận khóa mọi độ dài");
+    mac.update(msg);
+    mac.finalize().into_bytes().into()
+}
+
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut d = 0u8;
+    for i in 0..a.len() {
+        d |= a[i] ^ b[i];
+    }
+    d == 0
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+fn norm_email(s: &str) -> String {
+    s.trim().to_ascii_lowercase()
+}
+
+impl Auth {
+    /// Đọc cấu hình từ MTV_WEB_AUTH_CONFIG (mặc định /var/lib/mtv-web/auth.json).
+    /// Thiếu/hỏng -> khóa vẫn bật, đăng nhập báo tạm ngưng (fail-closed).
+    pub fn load() -> Arc<Auth> {
+        let path = std::env::var("MTV_WEB_AUTH_CONFIG").unwrap_or_else(|_| "/var/lib/mtv-web/auth.json".into());
+        #[cfg(unix)]
+        if let Ok(md) = std::fs::metadata(&path) {
+            use std::os::unix::fs::PermissionsExt;
+            if md.permissions().mode() & 0o077 != 0 {
+                eprintln!("auth: CẢNH BÁO file cấu hình {path} quyền rộng hơn 600");
+            }
+        }
+        let cfg: AuthCfg = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        let mut emails: Vec<String> = cfg.emails.iter().map(|e| norm_email(e)).filter(|e| e.contains('@')).collect();
+        emails.sort();
+        emails.dedup();
+        // Bí mật phiên: file tự sinh cạnh cấu hình, quyền 600, bền qua restart.
+        let sp = std::path::Path::new(&path).with_file_name("session-secret");
+        let secret = match std::fs::read(&sp) {
+            Ok(b) if b.len() >= 32 => b,
+            _ => {
+                let b = rand_bytes(48);
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&sp)
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, &b))
+                    {
+                        Ok(()) => {}
+                        Err(e) => eprintln!("auth: LỖI không ghi được bí mật phiên ({e}); phiên sẽ chết khi restart"),
+                    }
+                }
+                b
+            }
+        };
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(15))
+            .build()
+            .expect("dựng HTTP client gửi thư");
+        let auth = Auth { emails, mail: cfg.mail, secret, client, state: AuthState::default() };
+        eprintln!(
+            "auth: {} email được phép, gửi thư {}",
+            auth.emails.len(),
+            if auth.mail_ready() { "đã cấu hình" } else { "CHƯA cấu hình (đăng nhập tạm ngưng)" }
+        );
+        Arc::new(auth)
+    }
+
+    fn allowed(&self, email: &str) -> bool {
+        self.emails.iter().any(|a| a == email)
+    }
+
+    fn mail_ready(&self) -> bool {
+        let Some(m) = &self.mail else { return false };
+        if m.provider.as_deref().map(|p| p.trim().to_ascii_lowercase()).as_deref() != Some("resend") {
+            return false;
+        }
+        let key_ok = m.api_key.as_deref().map(|k| !k.trim().is_empty()).unwrap_or(false);
+        // from bắt buộc là domain đã verify; địa chỉ test resend.dev chỉ gửi
+        // được cho chủ tài khoản, dùng nó là tự khóa người nhà.
+        let from_ok = m.from.as_deref().map(|f| {
+            let f = f.trim().to_ascii_lowercase();
+            f.contains('@') && !f.contains("resend.dev")
+        }).unwrap_or(false);
+        key_ok && from_ok
+    }
+
+    // CSRF gắn trình duyệt: nonce trong cookie HttpOnly, form chứa HMAC(nonce).
+    fn csrf_nonce(&self, cookie_header: Option<&str>) -> Option<String> {
+        let raw = cookie_header?;
+        let vals: Vec<&str> = raw.split(';').filter_map(|p| p.trim().strip_prefix(&format!("{CSRF_COOKIE}="))).collect();
+        if vals.len() != 1 || vals[0].len() != 32 || unhex(vals[0]).is_none() {
+            return None;
+        }
+        Some(vals[0].to_string())
+    }
+
+    fn csrf_token(&self, nonce: &str) -> String {
+        hex(&hmac(&self.secret, format!("csrf:{nonce}").as_bytes()))
+    }
+
+    fn csrf_ok(&self, cookie_header: Option<&str>, tok: &str) -> bool {
+        match self.csrf_nonce(cookie_header) {
+            Some(n) => ct_eq(tok.as_bytes(), self.csrf_token(&n).as_bytes()),
+            None => false,
+        }
+    }
+
+    fn make_session(&self, email: &str) -> String {
+        let exp = now_secs() + SESSION_TTL_SECS;
+        let jti = hex(&rand_bytes(16));
+        // Payload không lộ email: thẻ HMAC của email.
+        let tag = hex(&hmac(&self.secret, format!("email:{email}").as_bytes()));
+        let payload = format!("v1.{exp}.{jti}.{tag}");
+        format!("{payload}.{}", hex(&hmac(&self.secret, payload.as_bytes())))
+    }
+
+    fn parse_session(&self, cookie_header: Option<&str>) -> Option<(String, String)> {
+        let raw = cookie_header?;
+        let vals: Vec<&str> = raw.split(';').filter_map(|p| p.trim().strip_prefix(&format!("{COOKIE_NAME}="))).collect();
+        if vals.len() != 1 {
+            return None; // cookie trùng tên: từ chối (chống tossing)
+        }
+        let val = vals[0];
+        let mut it = val.rsplitn(2, '.');
+        let sig = unhex(it.next()?)?;
+        let payload = it.next()?;
+        if !ct_eq(&sig, &hmac(&self.secret, payload.as_bytes())) {
+            return None;
+        }
+        let parts: Vec<&str> = payload.split('.').collect();
+        if parts.len() != 4 || parts[0] != "v1" {
+            return None;
+        }
+        let exp: u64 = parts[1].parse().ok()?;
+        if exp <= now_secs() {
+            return None;
+        }
+        let jti = parts[2].to_string();
+        if self.state.revoked.lock().unwrap().contains(&jti) {
+            return None;
+        }
+        let tag = unhex(parts[3])?;
+        for e in &self.emails {
+            if ct_eq(&tag, &hmac(&self.secret, format!("email:{e}").as_bytes())) {
+                return Some((e.clone(), jti));
+            }
+        }
+        None
+    }
+
+    pub fn session_email(&self, cookie_header: Option<&str>) -> Option<String> {
+        self.parse_session(cookie_header).map(|(e, _)| e)
+    }
+
+    fn code_hash(&self, email: &str, code: &str) -> [u8; 32] {
+        hmac(&self.secret, format!("otp:{email}:{code}").as_bytes())
+    }
+
+    /// Đặt chỗ + ghi mã TRƯỚC khi gửi (chống race phá trần/cooldown), gửi thư
+    /// bất đồng bộ để thời gian phản hồi không lộ email được phép hay không.
+    /// Trả về ngay; trang luôn trung tính.
+    fn request_code(self: &Arc<Self>, email_raw: &str, ip: &str) {
+        let email = norm_email(email_raw);
+        if email.len() > 254 || !self.mail_ready() || !self.allowed(&email) {
+            return;
+        }
+        let now = Instant::now();
+        let code = {
+            let mut sends = self.state.sends.lock().unwrap();
+            sends.retain(|(t, _, _)| now.duration_since(*t) < Duration::from_secs(3600));
+            if sends.iter().filter(|(_, e, _)| *e == email).count() >= MAX_SEND_PER_EMAIL_HOUR {
+                return;
+            }
+            if sends.iter().filter(|(_, _, i)| i == ip).count() >= MAX_SEND_PER_IP_HOUR {
+                return;
+            }
+            {
+                let last = self.state.last_sent.lock().unwrap();
+                if let Some(t) = last.get(&email) {
+                    if now.duration_since(*t) < RESEND_COOLDOWN {
+                        return;
+                    }
+                }
+            }
+            // Đặt chỗ ngay trong cùng khóa: đếm lượt gửi + cooldown + mã.
+            sends.push((now, email.clone(), ip.to_string()));
+            self.state.last_sent.lock().unwrap().insert(email.clone(), now);
+            let code = loop {
+                let b = rand_bytes(4);
+                let n = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                if n < 4_294_000_000 {
+                    break format!("{:06}", n % 1_000_000);
+                }
+            };
+            let mut codes = self.state.codes.lock().unwrap();
+            let list = codes.entry(email.clone()).or_default();
+            list.retain(|e| e.exp > now);
+            list.push(CodeEntry { hash: self.code_hash(&email, &code), exp: now + CODE_TTL, attempts: 0 });
+            while list.len() > MAX_CODES_PER_EMAIL {
+                list.remove(0);
+            }
+            code
+        };
+        let auth = self.clone();
+        tokio::spawn(async move {
+            let ok = auth.send_mail(&email, &code).await;
+            if !ok {
+                // Gửi hỏng: gỡ mã vừa đặt (nếu còn), GIỮ sổ gửi/cooldown.
+                let h = auth.code_hash(&email, &code);
+                if let Some(list) = auth.state.codes.lock().unwrap().get_mut(&email) {
+                    list.retain(|e| e.hash != h);
+                }
+            }
+        });
+    }
+
+    async fn send_mail(&self, email: &str, code: &str) -> bool {
+        let Some(mail) = &self.mail else { return false };
+        let (Some(key), Some(from)) = (mail.api_key.as_deref(), mail.from.as_deref()) else { return false };
+        let body = serde_json::json!({
+            "from": from.trim(),
+            "to": [email],
+            "subject": "Mã đăng nhập MTV",
+            "text": format!("Mã đăng nhập MTV của bạn: {code}\nMã hết hạn sau 10 phút, chỉ dùng một lần cho một thiết bị.\nKhông phải bạn yêu cầu thì bỏ qua thư này.")
+        });
+        let res = self.client.post("https://api.resend.com/emails").bearer_auth(key.trim()).header(header::CONTENT_TYPE, "application/json").body(body.to_string()).send().await;
+        let (ok, note) = match res {
+            Ok(r) if r.status().is_success() => (true, None),
+            Ok(r) => (false, Some(format!("Resend HTTP {}", r.status().as_u16()))),
+            Err(e) => (false, Some(format!("lỗi mạng gửi thư: {}", if e.is_timeout() { "timeout" } else { "connect" }))),
+        };
+        {
+            let mut st = self.state.mail_status.lock().unwrap();
+            if ok {
+                st.0 = Some(now_secs());
+            } else {
+                st.1 = note.clone();
+            }
+        }
+        if !ok {
+            eprintln!("auth: gửi thư thất bại: {}", note.unwrap_or_default());
+        }
+        ok
+    }
+
+    fn verify_code(&self, email_raw: &str, code_raw: &str, ip: &str) -> bool {
+        let email = norm_email(email_raw);
+        let code: String = code_raw.chars().filter(|c| c.is_ascii_digit()).collect();
+        if email.len() > 254 || code.len() != 6 {
+            return false;
+        }
+        let now = Instant::now();
+        {
+            let mut v = self.state.verifies.lock().unwrap();
+            v.retain(|(t, _)| now.duration_since(*t) < Duration::from_secs(600));
+            if v.len() > 10_000 || v.iter().filter(|(_, i)| i == ip).count() >= MAX_VERIFY_PER_IP_10MIN {
+                return false;
+            }
+            v.push((now, ip.to_string()));
+        }
+        {
+            let g = self.state.guesses.lock().unwrap();
+            if g.iter().filter(|(t, e)| *e == email && now.duration_since(*t) < Duration::from_secs(3600)).count() >= MAX_GUESSES_PER_EMAIL_HOUR {
+                return false;
+            }
+        }
+        let want = self.code_hash(&email, &code);
+        let mut codes = self.state.codes.lock().unwrap();
+        let Some(list) = codes.get_mut(&email) else {
+            let _ = ct_eq(&want, &[0u8; 32]); // so giả, không lộ timing
+            return false;
+        };
+        list.retain(|e| e.exp > now);
+        if let Some(pos) = list.iter().position(|e| ct_eq(&want, &e.hash)) {
+            list.remove(pos); // dùng một lần
+            return true;
+        }
+        // Sai: tính lượt cho mọi mã đang sống + ngân sách đoán theo email/giờ,
+        // xin mã mới không reset được ngân sách.
+        for e in list.iter_mut() {
+            e.attempts += 1;
+        }
+        list.retain(|e| e.attempts < MAX_ATTEMPTS_PER_CODE);
+        drop(codes);
+        let mut g = self.state.guesses.lock().unwrap();
+        g.retain(|(t, _)| now.duration_since(*t) < Duration::from_secs(3600));
+        g.push((now, email));
+        false
+    }
+}
+
+/// Yêu cầu qua hostname công cộng (tunnel) hay nội bộ Tailscale?
+pub fn is_public(host: &str, headers: &axum::http::HeaderMap) -> bool {
+    host == PUBLIC_HOST || headers.contains_key("cf-connecting-ip") || headers.contains_key("cf-ray")
+}
+
+pub fn client_ip(headers: &axum::http::HeaderMap) -> String {
+    let raw = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
+        .unwrap_or_else(|| "unknown".into());
+    // IPv6 đếm theo /64 chống xoay địa chỉ trong cùng mạng.
+    if let Ok(std::net::IpAddr::V6(v6)) = raw.parse() {
+        let s = v6.segments();
+        return format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3]);
+    }
+    raw
+}
+
+fn safe_next(next: Option<&str>) -> String {
+    let ok = next.map(|n| {
+        n.len() <= 512
+            && n.starts_with('/')
+            && !n.starts_with("//")
+            && n.chars().all(|c| c.is_ascii_alphanumeric() || "/_?&=%+.,~-".contains(c))
+    }).unwrap_or(false);
+    if ok {
+        next.unwrap().to_string()
+    } else {
+        "/".into()
+    }
+}
+
+fn origin_ok(headers: &axum::http::HeaderMap) -> bool {
+    // Form xuyên trang: Origin (nếu trình duyệt gửi) phải đúng hostname công cộng
+    // hoặc host nội bộ đã chốt. Safari iOS 12 gửi Origin cho POST form.
+    match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        None => true,
+        Some(o) => {
+            let host = o.split("://").nth(1).unwrap_or("");
+            host == PUBLIC_HOST || HOST_OK.contains(&host)
+        }
+    }
+}
+
+fn login_page(auth: &Auth, csrf: &str, msg: &str, stage_verify: bool, email: &str, next: &str) -> Html<String> {
+    let esc = lite::esc;
+    let form = if !auth.mail_ready() {
+        "<p class=\"warn\">Đăng nhập tạm ngưng: máy chủ chưa cấu hình gửi thư. Thử lại sau.</p>".to_string()
+    } else if stage_verify {
+        format!(
+            "<p>Nếu <b>{}</b> được phép, mã 6 số đã được gửi tới đó. Kiểm tra cả mục Spam. Mã hết hạn sau 10 phút.</p>\
+<form method=\"post\" action=\"/login/verify\">\
+<input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+<input type=\"hidden\" name=\"email\" value=\"{}\">\
+<input type=\"hidden\" name=\"next\" value=\"{}\">\
+<p><input type=\"text\" name=\"code\" inputmode=\"numeric\" pattern=\"[0-9]*\" autocomplete=\"one-time-code\" placeholder=\"Mã 6 số\" maxlength=\"12\"></p>\
+<p><input type=\"submit\" value=\"Đăng nhập\"></p></form>\
+<p class=\"note\"><a href=\"/login?next={}\">Gửi mã khác</a> (cách lần gửi trước ít nhất 60 giây)</p>",
+            esc(email),
+            esc(email),
+            esc(next),
+            esc(next)
+        )
+    } else {
+        format!(
+            "<form method=\"post\" action=\"/login\">\
+<input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
+<input type=\"hidden\" name=\"next\" value=\"{}\">\
+<p><input type=\"email\" name=\"email\" autocomplete=\"email\" autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\" placeholder=\"Email của bạn\"></p>\
+<p><input type=\"submit\" value=\"Gửi mã đăng nhập\"></p></form>",
+            esc(next)
+        )
+    };
+    Html(format!(
+        "<!DOCTYPE html><html lang=\"vi\"><head><meta charset=\"utf-8\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta name=\"robots\" content=\"noindex,nofollow,noarchive\">\
+<title>Đăng nhập - MTV</title><style>\
+body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#111;color:#eee;margin:0;padding:24px}}\
+.box{{max-width:360px;margin:8vh auto;background:#1d1d1d;border-radius:10px;padding:20px}}\
+h1{{font-size:20px;margin:0 0 14px}}a{{color:#ffb26b}}\
+input[type=email],input[type=text]{{width:100%;box-sizing:border-box;padding:11px;font-size:16px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}}\
+input[type=submit]{{width:100%;padding:11px;font-size:16px;border-radius:6px;border:0;background:#ea580c;color:#fff}}\
+.note{{color:#bbb;font-size:13px}}.warn{{color:#ffb26b}}</style></head><body>\
+<div class=\"box\"><h1>MTV</h1>{}{}</div></body></html>",
+        if msg.is_empty() { String::new() } else { format!("<p class=\"warn\">{}</p>", esc(msg)) },
+        form
+    ))
+}
+
+/// Đảm bảo có nonce CSRF: trả (nonce, cookie cần set nếu mới).
+fn ensure_csrf(auth: &Auth, headers: &axum::http::HeaderMap) -> (String, Option<String>) {
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    match auth.csrf_nonce(cookie) {
+        Some(n) => (n, None),
+        None => {
+            let n = hex(&rand_bytes(16));
+            (n.clone(), Some(format!("{CSRF_COOKIE}={n}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=Lax")))
+        }
+    }
+}
+
+fn with_csrf_cookie(mut resp: Response, set: Option<String>) -> Response {
+    if let Some(c) = set {
+        resp.headers_mut().insert(header::SET_COOKIE, c.parse().unwrap());
+    }
+    resp.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    resp
+}
+
+#[derive(Deserialize)]
+pub struct LoginForm {
+    email: Option<String>,
+    code: Option<String>,
+    csrf: Option<String>,
+    next: Option<String>,
+}
+
+pub async fn login_get(State(app): State<App>, headers: axum::http::HeaderMap, Query(q): Query<Q>) -> Response {
+    let (nonce, set) = ensure_csrf(&app.auth, &headers);
+    let page = login_page(&app.auth, &app.auth.csrf_token(&nonce), "", false, "", &safe_next(q.next.as_deref()));
+    with_csrf_cookie(page.into_response(), set)
+}
+
+pub async fn login_post(State(app): State<App>, headers: axum::http::HeaderMap, Form(f): Form<LoginForm>) -> Response {
+    let next = safe_next(f.next.as_deref());
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    if !origin_ok(&headers) || !app.auth.csrf_ok(cookie, f.csrf.as_deref().unwrap_or("")) {
+        let (nonce, set) = ensure_csrf(&app.auth, &headers);
+        let page = login_page(&app.auth, &app.auth.csrf_token(&nonce), "Phiên biểu mẫu hết hạn, thử lại.", false, "", &next);
+        return with_csrf_cookie((StatusCode::FORBIDDEN, page).into_response(), set);
+    }
+    let email = f.email.clone().unwrap_or_default();
+    app.auth.request_code(&email, &client_ip(&headers));
+    // Trung tính + phản hồi ngay (gửi thư bất đồng bộ): không lộ danh sách/timing.
+    let nonce = app.auth.csrf_nonce(cookie).unwrap_or_default();
+    let page = login_page(&app.auth, &app.auth.csrf_token(&nonce), "", true, email.trim(), &next);
+    with_csrf_cookie(page.into_response(), None)
+}
+
+pub async fn login_verify(State(app): State<App>, headers: axum::http::HeaderMap, Form(f): Form<LoginForm>) -> Response {
+    let next = safe_next(f.next.as_deref());
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    if !origin_ok(&headers) || !app.auth.csrf_ok(cookie, f.csrf.as_deref().unwrap_or("")) {
+        let (nonce, set) = ensure_csrf(&app.auth, &headers);
+        let page = login_page(&app.auth, &app.auth.csrf_token(&nonce), "Phiên biểu mẫu hết hạn, thử lại.", false, "", &next);
+        return with_csrf_cookie((StatusCode::FORBIDDEN, page).into_response(), set);
+    }
+    let email = f.email.clone().unwrap_or_default();
+    if app.auth.verify_code(&email, f.code.as_deref().unwrap_or(""), &client_ip(&headers)) {
+        let cookie_val = format!(
+            "{COOKIE_NAME}={}; Path=/; Max-Age={SESSION_TTL_SECS}; HttpOnly; Secure; SameSite=Lax",
+            app.auth.make_session(&norm_email(&email))
+        );
+        let mut resp = (StatusCode::SEE_OTHER, [(header::LOCATION, next)]).into_response();
+        resp.headers_mut().insert(header::SET_COOKIE, cookie_val.parse().unwrap());
+        resp.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+        resp
+    } else {
+        let nonce = app.auth.csrf_nonce(cookie).unwrap_or_default();
+        let page = login_page(&app.auth, &app.auth.csrf_token(&nonce), "Mã không đúng hoặc đã hết hạn.", true, email.trim(), &next);
+        with_csrf_cookie((StatusCode::UNAUTHORIZED, page).into_response(), None)
+    }
+}
+
+pub async fn logout(State(app): State<App>, headers: axum::http::HeaderMap) -> Response {
+    // Thu hồi thật phía máy chủ theo jti, không chỉ xóa cookie trình duyệt.
+    let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
+    if let Some((_, jti)) = app.auth.parse_session(cookie) {
+        app.auth.state.revoked.lock().unwrap().insert(jti);
+    }
+    let mut resp = (StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response();
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        format!("{COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax").parse().unwrap(),
+    );
+    resp.headers_mut().insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_auth() -> Arc<Auth> {
+        Arc::new(Auth {
+            emails: vec!["a@example.com".into()],
+            mail: Some(MailCfg { provider: Some("resend".into()), api_key: Some("test".into()), from: Some("MTV <mtv@mail.example.com>".into()) }),
+            secret: b"0123456789abcdef0123456789abcdef".to_vec(),
+            client: reqwest::Client::new(),
+            state: AuthState::default(),
+        })
+    }
+
+    #[test]
+    fn session_roundtrip_tamper_revoke() {
+        let a = test_auth();
+        let s = a.make_session("a@example.com");
+        assert!(!s.contains("a@example.com"));
+        assert_eq!(a.session_email(Some(&format!("x=1; {COOKIE_NAME}={s}"))).as_deref(), Some("a@example.com"));
+        let bad = format!("{}0", &s[..s.len() - 1]);
+        assert!(a.session_email(Some(&format!("{COOKIE_NAME}={bad}"))).is_none());
+        // Cookie trùng tên bị từ chối.
+        assert!(a.session_email(Some(&format!("{COOKIE_NAME}={s}; {COOKIE_NAME}={s}"))).is_none());
+        // Email ngoài danh sách dù chữ ký đúng cũng bị từ chối.
+        let s2 = a.make_session("b@example.com");
+        assert!(a.session_email(Some(&format!("{COOKIE_NAME}={s2}"))).is_none());
+        // Thu hồi jti giết phiên.
+        let (_, jti) = a.parse_session(Some(&format!("{COOKIE_NAME}={s}"))).unwrap();
+        a.state.revoked.lock().unwrap().insert(jti);
+        assert!(a.session_email(Some(&format!("{COOKIE_NAME}={s}"))).is_none());
+    }
+
+    #[test]
+    fn code_single_use_attempts_budget() {
+        let a = test_auth();
+        let insert = |code: &str| {
+            a.state.codes.lock().unwrap().entry("a@example.com".into()).or_default().push(CodeEntry {
+                hash: a.code_hash("a@example.com", code),
+                exp: Instant::now() + CODE_TTL,
+                attempts: 0,
+            });
+        };
+        insert("123456");
+        assert!(!a.verify_code("a@example.com", "000000", "1.2.3.4"));
+        assert!(a.verify_code("a@example.com", "123 456", "1.2.3.4")); // bỏ khoảng trắng
+        assert!(!a.verify_code("a@example.com", "123456", "1.2.3.4")); // dùng một lần
+        insert("654321");
+        for _ in 0..5 {
+            assert!(!a.verify_code("a@example.com", "111111", "1.2.3.4"));
+        }
+        assert!(!a.verify_code("a@example.com", "654321", "1.2.3.4")); // mã chết sau 5 sai
+        assert!(!a.verify_code("ngoai@example.com", "654321", "1.2.3.4"));
+    }
+
+    #[test]
+    fn csrf_bound_to_browser_and_next() {
+        let a = test_auth();
+        let nonce = hex(&rand_bytes(16));
+        let cookie = format!("{CSRF_COOKIE}={nonce}");
+        assert!(a.csrf_ok(Some(&cookie), &a.csrf_token(&nonce)));
+        assert!(!a.csrf_ok(None, &a.csrf_token(&nonce)));
+        assert!(!a.csrf_ok(Some(&cookie), "deadbeef"));
+        assert_eq!(safe_next(Some("/lite")), "/lite");
+        assert_eq!(safe_next(Some("//evil.example")), "/");
+        assert_eq!(safe_next(Some("/\t/evil.example")), "/");
+        assert_eq!(safe_next(Some("/%09/evil")), "/%09/evil"); // %09 trong path nội bộ, không thành //
+        assert_eq!(safe_next(Some("/x\r\nSet-Cookie: y")), "/");
+        assert_eq!(safe_next(Some("https://evil.example")), "/");
+        assert_eq!(safe_next(None), "/");
+    }
+
+    #[tokio::test]
+    async fn outside_email_never_sends_and_cooldown_reserved() {
+        let a = test_auth();
+        a.request_code("ngoai@example.com", "1.2.3.4");
+        assert!(a.state.codes.lock().unwrap().is_empty());
+        assert!(a.state.sends.lock().unwrap().is_empty());
+    }
+}

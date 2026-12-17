@@ -53,3 +53,32 @@ tailscale status                                              # kiểm exit node
 - iPhone Safari: HLS native phát được, quảng cáo KKPhim đã cắt ở server; VSMOV có thể không phát (PNG-ngụy trang cần MSE). Chờ Saint test máy thật.
 - Lịch sử/vị trí xem lưu `localStorage` từng trình duyệt, không đồng bộ với app TV.
 - Nguồn embed chặn iframe: dùng nút "Mở trình phát ở tab mới".
+
+## Khóa đăng nhập mã email (hostname công cộng)
+
+`mtv.toanm.ap.vn` (qua Cloudflare Tunnel) bắt đăng nhập mã 6 số gửi email;
+đường Tailscale nội bộ không khóa (đường cứu hộ khi gửi thư hỏng).
+`/robots.txt` mở. Phiên cookie 24 giờ, mã 10 phút, dùng một lần/một thiết bị,
+sai tối đa 5 lần/mã, gửi lại cách 60 giây.
+
+Cấu hình `/var/lib/mtv-web/auth.json` (quyền 600, service DynamicUser đọc qua
+StateDirectory; đặt file bằng root rồi `chown` theo user động hoặc để service
+tự tạo thư mục trước):
+
+```json
+{
+  "emails": ["maptoan@gmail.com", "toanmapct@gmail.com", "dotoan@nhiettam.vn"],
+  "mail": { "provider": "resend", "api_key": "<khóa chỉ-gửi>", "from": "MTV <mtv@mail.toanm.ap.vn>" }
+}
+```
+
+- `from` bắt buộc domain đã verify trên Resend (SPF/DKIM); địa chỉ test
+  `resend.dev` bị từ chối, trang báo tạm ngưng thay vì mở tự do.
+- Đổi email / xoay khóa: sửa file + `systemctl restart mtv-web`.
+- Thu hồi mọi phiên: xóa `/var/lib/mtv-web/session-secret` + restart.
+  Đăng xuất thu hồi đúng phiên của thiết bị đó.
+- Chẩn đoán gửi thư: `journalctl -u mtv-web` (lý do + mã HTTP Resend,
+  không log mã/khóa) và `/healthz` qua Tailscale (`mailLastOkAt`,
+  `mailLastError`).
+- Nghiệm thu: đăng nhập thật cả 3 email, kiểm tra mục Spam, iOS 12,
+  đăng xuất, mã hết hạn.

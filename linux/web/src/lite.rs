@@ -41,7 +41,7 @@ input[type=submit]{{padding:9px 14px;font-size:16px;border-radius:6px;border:0;b
 video,iframe{{width:100%;background:#000;border:0}}video{{max-height:70vh}}iframe{{height:60vh}}\
 .note{{color:#bbb;font-size:13px}}.warn{{color:#ffb26b;font-size:14px}}\
 .top a{{margin-right:14px;font-size:14px}}</style></head><body>\
-<div class=\"top\"><a href=\"/lite\"><b>MTV nhẹ</b></a><a href=\"/?full=1\">Bản đầy đủ</a></div>\
+<div class=\"top\"><a href=\"/lite\"><b>MTV nhẹ</b></a><a href=\"/?full=1\">Bản đầy đủ</a><a href=\"/logout\">Đăng xuất</a></div>\
 <form action=\"/lite/search\" method=\"get\" style=\"margin:12px 0\">\
 <input type=\"text\" name=\"q\" placeholder=\"Tìm phim...\"> <input type=\"submit\" value=\"Tìm\"></form>\
 {}</body></html>",

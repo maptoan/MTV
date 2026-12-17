@@ -1741,9 +1741,11 @@ dependencies = [
  "axum",
  "conbang-core",
  "futures",
+ "hmac",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "url",
 ]

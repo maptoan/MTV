@@ -41,7 +41,7 @@
 const app=document.getElementById('app');
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let curFilm=null, curEp=null, curServers=[], saveTimer=null;
-async function api(path){const r=await fetch(path);const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Lỗi '+r.status));return j}
+async function api(path){const r=await fetch(path);if(r.status===401){location.href='/login?next='+encodeURIComponent(location.pathname);throw new Error('Cần đăng nhập')}const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Lỗi '+r.status));return j}
 function filmCard(f,chip){return `<div class="card" onclick="film(decodeURIComponent('${enc(f.url)}'))">${f.poster?`<img loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(f.poster)}" alt="">`:''}<div>${esc(f.title)}${f.badge?`<br><span class="badge">${esc(f.badge)}</span>`:''}${chip?`<br><span class="muted">${esc(chip)}</span>`:''}</div></div>`}
 function fail(e){app.innerHTML=`<p class="err">${esc(e.message||e)}</p>`}
 async function home(){
