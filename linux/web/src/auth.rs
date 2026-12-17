@@ -446,8 +446,12 @@ fn origin_host(o: &str) -> String {
 fn origin_ok(headers: &axum::http::HeaderMap) -> bool {
     // Form xuyên trang: Origin (nếu trình duyệt gửi) phải đúng hostname công cộng
     // hoặc host nội bộ đã chốt. Safari iOS 12 gửi Origin cho POST form.
-    match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        None => true,
+    // Một số trình duyệt trong ứng dụng gửi Origin: null cho form cùng trang
+    // (đã gặp thật 17/12/2026 ở /login, giống /setup-mail): chấp nhận
+    // null/thiếu vì token CSRF gắn cookie HttpOnly vẫn bắt buộc, trang lạ
+    // không đọc được token nên không giả mạo được. Origin host lạ vẫn chặn.
+    match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::trim) {
+        None | Some("null") => true,
         Some(o) => {
             let host = origin_host(o);
             host == PUBLIC_HOST || HOST_OK.contains(&host.as_str())
@@ -535,10 +539,32 @@ pub async fn login_get(State(app): State<App>, headers: axum::http::HeaderMap, Q
     with_csrf_cookie(page.into_response(), set)
 }
 
+/// Kiểm form đăng nhập; ghi nhật ký lý do từ chối (không ghi giá trị bí mật)
+/// để phân biệt Origin lạ với cookie CSRF thiếu/sai khi người dùng báo lỗi.
+fn form_ok(auth: &Auth, headers: &axum::http::HeaderMap, cookie: Option<&str>, tok: &str) -> bool {
+    let origin = origin_ok(headers);
+    let csrf = auth.csrf_ok(cookie, tok);
+    if !origin || !csrf {
+        // Chỉ log phân loại, không log chuỗi Origin thô (chống chèn log).
+        let kind = match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::trim) {
+            None => "missing",
+            Some("null") => "null",
+            Some("") => "empty",
+            Some(_) if origin => "ok",
+            Some(_) => "foreign",
+        };
+        let cookies = cookie
+            .map(|c| c.split(';').filter(|p| p.trim().starts_with(&format!("{CSRF_COOKIE}="))).count())
+            .unwrap_or(0);
+        eprintln!("auth: form bị chặn origin={kind} csrf_cookies={cookies} csrf_ok={csrf}");
+    }
+    origin && csrf
+}
+
 pub async fn login_post(State(app): State<App>, headers: axum::http::HeaderMap, Form(f): Form<LoginForm>) -> Response {
     let next = safe_next(f.next.as_deref());
     let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
-    if !origin_ok(&headers) || !app.auth.csrf_ok(cookie, f.csrf.as_deref().unwrap_or("")) {
+    if !form_ok(&app.auth, &headers, cookie, f.csrf.as_deref().unwrap_or("")) {
         let (nonce, set) = ensure_csrf(&app.auth, &headers);
         let page = login_page(&app.auth, &app.auth.csrf_token(&nonce), "Phiên biểu mẫu hết hạn, thử lại.", false, "", &next);
         return with_csrf_cookie((StatusCode::FORBIDDEN, page).into_response(), set);
@@ -554,7 +580,7 @@ pub async fn login_post(State(app): State<App>, headers: axum::http::HeaderMap, 
 pub async fn login_verify(State(app): State<App>, headers: axum::http::HeaderMap, Form(f): Form<LoginForm>) -> Response {
     let next = safe_next(f.next.as_deref());
     let cookie = headers.get(header::COOKIE).and_then(|v| v.to_str().ok());
-    if !origin_ok(&headers) || !app.auth.csrf_ok(cookie, f.csrf.as_deref().unwrap_or("")) {
+    if !form_ok(&app.auth, &headers, cookie, f.csrf.as_deref().unwrap_or("")) {
         let (nonce, set) = ensure_csrf(&app.auth, &headers);
         let page = login_page(&app.auth, &app.auth.csrf_token(&nonce), "Phiên biểu mẫu hết hạn, thử lại.", false, "", &next);
         return with_csrf_cookie((StatusCode::FORBIDDEN, page).into_response(), set);
@@ -944,9 +970,20 @@ mod tests {
         assert!(check(Some("https://mtv.toanm.ap.vn/")));
         assert!(check(Some("http://100.74.146.4:8080")));
         assert!(check(None));
+        // Trình duyệt trong ứng dụng gửi Origin: null cho form cùng trang.
+        assert!(check(Some("null")));
         assert!(!check(Some("https://evil.example")));
         assert!(!check(Some("https://mtv.toanm.ap.vn.evil.example")));
         assert_eq!(origin_host("null"), "");
+        // Origin null chỉ qua khi token CSRF gắn cookie đúng; token sai vẫn chặn.
+        let a = test_auth();
+        let nonce = hex(&rand_bytes(16));
+        let cookie = format!("{CSRF_COOKIE}={nonce}");
+        let mut h = axum::http::HeaderMap::new();
+        h.insert(header::ORIGIN, "null".parse().unwrap());
+        assert!(form_ok(&a, &h, Some(&cookie), &a.csrf_token(&nonce)));
+        assert!(!form_ok(&a, &h, Some(&cookie), "deadbeef"));
+        assert!(!form_ok(&a, &h, None, &a.csrf_token(&nonce)));
     }
 
     #[test]
