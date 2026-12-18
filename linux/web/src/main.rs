@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 mod auth;
 mod browse;
 mod lite;
+mod theme;
 
 const LIVE_SITES: &[&str] = &[
     "https://yanhh3d.ee",
