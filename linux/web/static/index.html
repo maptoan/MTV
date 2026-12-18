@@ -65,6 +65,15 @@
   .skel .line.short{width:55%}
   @media(prefers-reduced-motion:no-preference){.skel .poster,.skel .line{animation:pulse 1.2s ease-in-out infinite alternate}@keyframes pulse{from{opacity:.55}to{opacity:1}}}
   #player{width:100%;aspect-ratio:16/9;background:#000;border:0;border-radius:14px}
+  .histList{display:flex;flex-direction:column;gap:10px;margin:12px 0}
+  .histCard{display:flex;gap:12px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:8px}
+  .histCard .open{flex:1;display:flex;gap:12px;align-items:center;background:none;border:0;color:var(--text);cursor:pointer;text-align:left;padding:0;min-height:44px;min-width:0}
+  .histCard img,.histCard .noimg{width:46px;height:69px;object-fit:cover;border-radius:8px;background:var(--surface2);flex:none}
+  .histCard .noimg{display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:11px;text-align:center;padding:4px}
+  .histCard .ht{font-weight:600;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .histCard .hm{color:var(--muted);font-size:13px}
+  .delBtn{background:none;border:1px solid var(--ctl);color:var(--muted);border-radius:10px;min-width:44px;min-height:44px;cursor:pointer;font-size:16px;flex:none}
+  .delBtn:hover{color:var(--danger);border-color:var(--danger)}
   footer{border-top:1px solid var(--border);max-width:1320px;margin:24px auto 0;padding:14px;color:var(--muted);font-size:13px;display:flex;gap:18px;flex-wrap:wrap}
   footer a{display:inline-flex;align-items:center;min-height:44px}
   @media(max-width:640px){.grid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}header{gap:4px;padding:4px 8px;min-height:52px}.brand span{display:none}.brand svg{width:30px;height:30px}input,select,button.btn{padding:8px;font-size:15px}.search button{padding:8px 10px}}
@@ -127,14 +136,24 @@ function chipLabel(field,val){if(field==='site')return 'Nguồn: '+sourceName(va
 function renderChips(){const box=document.getElementById('chips');if(!appliedFilters){box.innerHTML='';return}const items=[];for(const f of['site','kind','genre','country','year']){if(appliedFilters[f])items.push('<span class="chip">'+esc(chipLabel(f,appliedFilters[f]))+'<button aria-label="Bỏ lọc '+esc(chipLabel(f,appliedFilters[f]))+'" onclick="removeChip(\''+f+'\')">×</button></span>')}if(items.length>1)items.push('<span class="chip"><button aria-label="Xóa hết lọc" onclick="clearFilters()" style="padding:4px 8px">Xóa hết</button></span>');box.innerHTML=items.join('')}
 function removeChip(field){if(field==='site'){document.getElementById('site').value='';syncFilters();if(browseState){browseState=null;appliedFilters=null;renderChips();home()}else search();return}const id={kind:'f-kind',genre:'f-genre',country:'f-country',year:'f-year'}[field];document.getElementById(id).value='';browse(1,false)}
 async function api(path){const r=await fetch(path);if(r.status===401){location.href='/login?next='+encodeURIComponent(location.pathname);throw new Error('Cần đăng nhập')}const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Lỗi '+r.status));return j}
-function filmCard(f,chip,idx){return `<button type="button" class="card" onclick="film(decodeURIComponent('${enc(f.url)}'))" aria-label="${esc(f.title)}"><span class="poster">${f.poster?`<img loading="${idx!=null&&idx<12?'eager':'lazy'}" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(f.poster)}" alt="">`:`<span class="noimg">${esc(f.title)}</span>`}</span><span class="t">${esc(f.title)}</span>${chip?`<span class="m">${esc(chip)}</span>`:''}</button>`}
+function badgeParts(b){if(!b)return[null,null];const parts=String(b).split('•').map(x=>x.trim()).filter(Boolean);return[parts[0]||null,parts.slice(1).join(' · ')||null]}
+function filmCard(f,chip,idx){const[badge,meta]=badgeParts(f.badge);const metas=[meta,f.imdb?'IMDb '+Number(f.imdb.score).toFixed(1):null].filter(Boolean).join(' · ');return `<button type="button" class="card" onclick="film(decodeURIComponent('${enc(f.url)}'))" aria-label="${esc(f.title)}${badge?' — '+esc(badge):''}"><span class="poster">${f.poster?`<img loading="${idx!=null&&idx<12?'eager':'lazy'}" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(f.poster)}" alt="">`:`<span class="noimg">${esc(f.title)}</span>`}${badge?`<span class="badge">${esc(badge)}</span>`:''}</span><span class="t">${esc(f.title)}</span>${metas?`<span class="m">${esc(metas)}</span>`:''}</button>`}
 function fail(e){done(`<div class="box" role="alert"><p class="err">${esc(e.message||e)}</p><div class="row"><button class="btn primary" onclick="retryLast()">Thử lại</button><button class="btn" onclick="home()">Về trang chủ</button></div></div>`)}
 function retryLast(){if(retryFn)retryFn();else home()}
+let homeRows=[];
+function dedupeCards(cards){const seen=new Set();return cards.filter(c=>{const u=c.film&&c.film.url;if(!u||seen.has(u))return false;seen.add(u);return true})}
+function expandRow(i){const r=homeRows[i];const el=document.getElementById('row-'+i);if(el&&r)el.innerHTML=dedupeCards(r.cards).map((c,j)=>filmCard(c.film,c.chip,j)).join('');const b=document.getElementById('rowbtn-'+i);if(b)b.remove()}
 async function home(){
   lastView='home';browseState=null;appliedFilters=null;renderChips();setTitle('');retryFn=home;loading('Đang tải trang chủ…');
   try{
     const j=await api('/api/home');
-    done(j.rows.map(r=>`<h2>${esc(r.title)}</h2><div class="grid">${r.cards.map((c,i)=>filmCard(c.film,c.chip,i)).join('')}</div>${r.more?`<div class="row"><button class="btn" onclick="listMore(decodeURIComponent('${enc(r.more)}'))">Xem thêm</button></div>`:''}`).join('')||'<div class="box"><p>Chưa có phim.</p></div>');
+    homeRows=j.rows||[];
+    const hist=loadHistory().slice(0,10);
+    let h=`<h1>Kết quả: ${esc(q)}</h1>`;
+    if(hist.length)h+='<div class="rowhead"><h2>Tiếp tục xem</h2><button onclick="showHistory()">Lịch sử</button></div><div class="histList">'+hist.map(histCard).join('')+'</div>';
+    h+=homeRows.map((r,i)=>{const cards=dedupeCards(r.cards);const shown=cards.slice(0,18);
+      return `<div class="rowhead"><h2>${esc(r.title)}</h2>${r.more?`<button onclick="listMore(decodeURIComponent('${enc(r.more)}'))">Xem thêm →</button>`:cards.length>shown.length?`<button id="rowbtn-${i}" onclick="expandRow(${i})">Xem thêm →</button>`:''}</div><div class="grid" id="row-${i}">${shown.map((c,j)=>filmCard(c.film,c.chip,j)).join('')}</div>`}).join('');
+    done(h||'<div class="box"><p>Chưa có phim.</p></div>');
   }catch(e){fail(e)}
 }
 async function listMore(url){
@@ -152,12 +171,12 @@ async function search(){
   retryFn=search;loading('Đang tìm…');setTitle('Tìm: '+q);
   try{
     const j=await api('/api/search?q='+encodeURIComponent(q)+(site?'&site='+encodeURIComponent(site):''));browseState=null;appliedFilters=site?{site}:null;renderChips();lastView='search';
-    let h='';
-    if(j.skippedHosts&&j.skippedHosts.length)h+=`<p class="muted">Nguồn đang nghỉ, đã bỏ qua: ${esc(j.skippedHosts.join(', '))}</p>`;
-    if(j.sections&&j.sections.length)h+=j.sections.map(s=>{const host=s.title.split(' — ')[0];const src=sitesData.find(x=>x.host===host);return `<h2>${esc(s.title)}</h2><div class="grid">${s.films.map((f,i)=>filmCard(f,null,i)).join('')}</div>${src&&!site?`<div class="row"><button class="btn" onclick="searchSite(decodeURIComponent('${enc(src.url)}'))">Xem riêng nguồn ${esc(host)}</button></div>`:''}`}).join('');
-    if(!site&&sitesData.length){const present=new Set((j.sections||[]).map(s=>s.title.split(' — ')[0]));const absent=sitesData.filter(x=>!x.resting&&!present.has(x.host)).map(x=>x.host);if(absent.length)h+=`<p class="muted">Không có kết quả khớp ở: ${esc(absent.join(', '))}</p>`}
+    let h=`<h1>Kết quả: ${esc(q)}</h1>`;
+    if(j.skippedHosts&&j.skippedHosts.length)h+=`<p class="muted">Nguồn đang nghỉ, đã bỏ qua: ${esc(j.skippedHosts.map(sourceName).join(', '))}</p>`;
+    if(j.sections&&j.sections.length)h+=j.sections.map(s=>{const host=s.title.split(' — ')[0];const src=sitesData.find(x=>x.host===host);return `<div class="rowhead"><h2>${esc(sourceName(host))} — ${s.films.length} phim</h2></div><div class="grid">${s.films.map((f,i)=>filmCard(f,null,i)).join('')}</div>${src&&!site?`<div class="row"><button class="btn" onclick="searchSite(decodeURIComponent('${enc(src.url)}'))">Xem riêng nguồn ${esc(sourceName(host))}</button></div>`:''}`}).join('');
+    if(!site&&sitesData.length){const present=new Set((j.sections||[]).map(s=>s.title.split(' — ')[0]));const absent=sitesData.filter(x=>!x.resting&&!present.has(x.host)).map(x=>sourceName(x.host));if(absent.length)h+=`<p class="muted">Không có kết quả khớp ở: ${esc(absent.join(', '))}</p>`}
     if(j.films&&j.films.length)h+=`<div class="grid">${j.films.map((f,i)=>filmCard(f,null,i)).join('')}</div>`;
-    if(!((j.sections&&j.sections.length)||(j.films&&j.films.length)))h+='<p>Không thấy phim nào khớp từ khóa.</p>';
+    if(!((j.sections&&j.sections.length)||(j.films&&j.films.length)))h+='<div class="box"><p>Không thấy phim nào khớp từ khóa.</p><p class="muted">Thử bỏ dấu, rút ngắn từ khóa, hoặc tìm theo tên tiếng Anh.</p></div>';
     done(h);
   }catch(e){fail(e)}
 }
@@ -200,7 +219,7 @@ async function browse(page,append){
     let h=`<h2>${esc(summary)}</h2>`;
     if(j.note)h+=`<p class="muted">${esc(j.note)}</p>`;
     if(!films.length){
-      h+='<p>Không có phim nào khớp bộ lọc này.</p>';
+      h+='<div class="box"><p>Không có phim nào khớp bộ lọc này.</p><p class="muted">Bỏ bớt một tiêu chí phía dưới hoặc xóa lọc.</p></div>';
       for(const[id,name]of[['f-kind','phân nhóm'],['f-genre','thể loại'],['f-country','quốc gia'],['f-year','năm']]){
         if(document.getElementById(id).value)h+=`<p><button class="btn" onclick="document.getElementById('${id}').value='';browse(1,false)">Bỏ lọc ${name}</button></p>`;
       }
@@ -220,7 +239,7 @@ function backToBrowse(){
   done(`<h2>${esc(browseState.summary)}</h2><div class="grid">${browseState.films.map((f,i)=>filmCard(f,null,i)).join('')}</div>`+
     (browseState.hasNext?`<div class="row"><button class="btn" onclick="browse(${browseState.page+1},true)">Xem thêm</button></div>`:''));
 }
-async function film(url){
+async function film(url,autoEp,autoEpTitle){
   retryFn=()=>film(url);loading('Đang tải chi tiết…');
   try{
     const d=await api('/api/film?url='+encodeURIComponent(url));
@@ -231,6 +250,7 @@ async function film(url){
       <div id="stage"></div>
       ${d.groups.length?d.groups.map(g=>`<h2>${esc(g.name)}</h2><div class="row">${g.episodes.map(e=>`<button class="ep" onclick="play(decodeURIComponent('${enc(e.url)}'),decodeURIComponent('${enc(e.title)}'))">${esc(e.title)}</button>`).join('')}</div>`).join(''):'<p class="muted">Nguồn chưa có danh sách tập cho phim này. Thử tìm phim này ở nguồn khác.</p>'}`);
     window.scrollTo(0,0);
+    if(autoEp)play(autoEp,autoEpTitle||'');
   }catch(e){fail(e)}
 }
 function posKey(ep){return 'mtv-pos:'+ep}
@@ -298,16 +318,21 @@ async function resolve(server){
   saveHistory();
   stage.scrollIntoView({behavior:'smooth'});
 }
+function loadHistory(){try{const raw=JSON.parse(localStorage.getItem('mtv-history')||'null');if(Array.isArray(raw))return raw;if(raw&&raw.v===2&&Array.isArray(raw.items))return raw.items}catch(e){}return[]}
+function storeHistory(items){try{localStorage.setItem('mtv-history',JSON.stringify({v:2,items:items.slice(0,60)}))}catch(e){}}
+function histCard(x,i){return `<div class="histCard"><button type="button" class="open" onclick="film(decodeURIComponent('${enc(x.film)}'),decodeURIComponent('${enc(x.ep)}'),decodeURIComponent('${enc(x.epTitle||'')}'))">${x.poster?`<img loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(x.poster)}" alt="">`:`<span class="noimg">MTV</span>`}<span><span class="ht">${esc(x.title)}</span><span class="hm">${esc(x.epTitle||'')} · ${esc(sourceName(x.film))} · ${new Date(x.at).toLocaleString('vi-VN')}</span></span></button><button type="button" class="delBtn" aria-label="Xóa ${esc(x.title)} khỏi lịch sử" onclick="deleteHistory(${i})">×</button></div>`}
+function deleteHistory(i){const h=loadHistory();h.splice(i,1);storeHistory(h);if(lastView==='history')showHistory();else home()}
+function clearHistory(){if(confirm('Xóa toàn bộ lịch sử xem trên trình duyệt này?')){storeHistory([]);showHistory()}}
 function saveHistory(){
   if(!curFilm||!curEp)return;
-  let h=[];try{h=JSON.parse(localStorage.getItem('mtv-history')||'[]')}catch(e){}
-  h=h.filter(x=>x.ep!==curEp.url);
-  h.unshift({film:curFilm.url,title:curFilm.title,ep:curEp.url,epTitle:curEp.title,at:Date.now()});
-  localStorage.setItem('mtv-history',JSON.stringify(h.slice(0,60)));
+  let h=loadHistory().filter(x=>x.ep!==curEp.url);
+  h.unshift({film:curFilm.url,title:curFilm.title,poster:curFilm.poster||null,ep:curEp.url,epTitle:curEp.title,at:Date.now()});
+  storeHistory(h);
 }
 function showHistory(){
-  let h=[];try{h=JSON.parse(localStorage.getItem('mtv-history')||'[]')}catch(e){}
-  setTitle('Lịch sử');done('<h2>Lịch sử xem (lưu trên trình duyệt này)</h2>'+(h.length?h.map(x=>`<p class="hist"><a href="#" onclick="film(decodeURIComponent('${enc(x.film)}'));return false" style="color:#fb923c">${esc(x.title)}</a> — ${esc(x.epTitle)} <span class="muted">${new Date(x.at).toLocaleString('vi-VN')}</span></p>`).join(''):'<div class="box"><p>Chưa xem phim nào.</p></div>'));
+  lastView='history';setTitle('Lịch sử');
+  const h=loadHistory();
+  done('<div class="rowhead"><h2>Lịch sử xem</h2>'+(h.length?'<button onclick="clearHistory()">Xóa tất cả</button>':'')+'</div><p class="muted">Lưu trên trình duyệt này. Bấm một phim để xem tiếp tập đang xem.</p>'+(h.length?'<div class="histList">'+h.map(histCard).join('')+'</div>':'<div class="box"><p>Chưa xem phim nào.</p><div class="row"><button class="btn primary" onclick="home()">Về trang chủ</button></div></div>'));
 }
 window.addEventListener('message',e=>{
   if(e.origin!==location.origin)return;
