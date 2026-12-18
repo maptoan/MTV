@@ -213,7 +213,7 @@ async function resolve(server){
     const ep0=curEp.url,srv0=curServer;
     embedTimer=setTimeout(()=>{
       if(!curEp||curEp.url!==ep0||curServer!==srv0)return;
-      const next=curServers.find(x=>x.type&&(x.type.indexOf('kk-')===0||x.type.indexOf('nc-')===0||x.type==='embed')&&triedServers.indexOf(x.type)<0)
+      const next=curServers.find(x=>x.type&&(x.type.indexOf('kk-')===0||x.type.indexOf('nc-')===0||x.type==='embed')&&x.type!==srv0)
         ||curServers.find(x=>x.type&&triedServers.indexOf(x.type)<0);
       const st=document.getElementById('stage');
       if(next){if(st)st.innerHTML='<p class="muted">Máy chủ phát này không ra hình sau 15 giây, đang chuyển sang '+esc(next.label)+'…</p>';resolve(next.type).catch(e=>{const s2=document.getElementById('stage');if(s2)s2.innerHTML='<p class="err">'+esc(e.message||e)+'</p>'})}
