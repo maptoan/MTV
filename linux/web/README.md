@@ -93,3 +93,8 @@ tự tạo thư mục trước):
   `mailLastError`).
 - Nghiệm thu: đăng nhập thật cả 3 email, kiểm tra mục Spam, iOS 12,
   đăng xuất, mã hết hạn.
+
+## Theme A′ (18/12/2026)
+
+Token/logo/tên nguồn: `src/theme.rs`, đặc tả + tương phản `THEME-A.md`.
+Đợt 4 hoãn: thanh đáy, hash route, phím tắt, tắt đèn, D-pad, lịch sử /lite.
