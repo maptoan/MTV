@@ -147,7 +147,7 @@ pub fn attach(src: EpisodeSource, extra: Vec<(Server, Video)>) -> EpisodeSource 
 
 /// Server KKPhim cho một tập (rỗng nếu KKPhim không có phim / tập này). Lỗi mạng → báo lỗi.
 pub async fn servers(d: &FilmDetail, group: Option<&EpisodeGroup>, ep: &Episode) -> Result<Vec<(Server, Video)>> {
-    let num = site::ep_number(&ep.title).or_else(|| site::ep_number(after_last(ep.url.trim_end_matches('/'), '/')));
+    let num = site::ep_number_or_full(&ep.title).or_else(|| site::ep_number_or_full(after_last(ep.url.trim_end_matches('/'), '/')));
     let Some(num) = num else { return Ok(Vec::new()) };
     let want = group.and_then(|g| lang(&g.name));
     Ok(match detail(d).await? {
@@ -168,7 +168,7 @@ pub fn pick(root: &Obj, num: f64, lang: Option<&str>) -> Vec<(Server, Video)> {
         }
         let e = json::objects(json::arr(Some(s), "server_data"))
             .into_iter()
-            .find(|x| site::ep_number(&jstr(x, "name")).or_else(|| site::ep_number(&jstr(x, "slug"))) == Some(num));
+            .find(|x| site::ep_number_or_full(&jstr(x, "name")).or_else(|| site::ep_number_or_full(&jstr(x, "slug"))) == Some(num));
         let Some(e) = e else { continue };
         let m3u8 = jstr(e, "link_m3u8");
         if !m3u8.starts_with("http") {

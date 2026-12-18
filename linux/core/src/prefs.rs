@@ -28,7 +28,7 @@ pub const PRESET_SITES: &[&str] = &[
     "https://hoathinh3d.pw",
     "https://hoathinh3d.ee",
     "https://hhkungfu.ee",
-    "https://phimmois.fun",
+    "https://phimmois.pro",
     "https://mephim.ddns.net",
     KK_SITE,
     NC_SITE,

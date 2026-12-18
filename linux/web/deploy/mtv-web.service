@@ -1,0 +1,29 @@
+[Unit]
+Description=MTV webapp (Cach A, chi qua Tailscale)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=mtv-web
+Environment=CONBANG_DATA_DIR=/var/lib/mtv-web
+Environment=MTV_WEB_BIND=127.0.0.1:8080,100.74.146.4:8080
+ExecStart=/opt/mtv-web/mtv-web
+Restart=on-failure
+RestartSec=3
+MemoryHigh=384M
+MemoryMax=512M
+IPAccounting=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/mtv-web
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
