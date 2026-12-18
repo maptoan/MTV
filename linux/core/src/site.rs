@@ -817,6 +817,15 @@ pub fn ep_number(s: &str) -> Option<f64> {
     g.parse::<f64>().ok()
 }
 
+/// Như ep_number, thêm phim lẻ tập "Full" (không số) coi như tập 1 để đối
+/// chiếu server dự phòng KKPhim/NguonC (vd Tiên Nghịch Movie tập Full).
+pub fn ep_number_or_full(s: &str) -> Option<f64> {
+    ep_number(s).or_else(|| {
+        let low = s.to_ascii_lowercase();
+        (low.contains("full") && !low.chars().any(|c| c.is_ascii_digit())).then_some(1.0)
+    })
+}
+
 // ---- Trang tập phim ----
 
 pub async fn source(ep_url: &str) -> Result<EpisodeSource> {
