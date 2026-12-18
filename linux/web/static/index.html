@@ -56,7 +56,7 @@
   .card .m{display:block;padding:0 9px 9px;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;align-items:center}
   .rowhead{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
-  .rowhead button{background:none;border:0;color:var(--accent);cursor:pointer;font-size:15px;font-weight:600;min-height:44px;padding:6px 2px}
+  .rowhead button{white-space:nowrap;background:none;border:0;color:var(--accent);cursor:pointer;font-size:15px;font-weight:600;min-height:44px;padding:6px 2px}
   .muted{color:var(--muted)}
   .box{background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:18px;margin:16px 0}
   .err{color:var(--danger)}
@@ -284,7 +284,7 @@ async function film(url,autoEp,autoEpTitle){
       :firstEp?`<button class="btn primary" onclick="play(decodeURIComponent('${enc(firstEp.url)}'),decodeURIComponent('${enc(firstEp.title)}'))">▶ Xem ngay</button>`:'';
     done((browseState?'<div class="row"><button class="btn" onclick="backToBrowse()">← Kết quả lọc</button></div>':'')+
       `<section class="detail">${d.poster?`<div class="backdrop" style="background-image:url(&quot;${esc(d.poster)}&quot;)" aria-hidden="true"></div>`:''}<div class="detailInner">
-      ${d.poster?`<img class="detailPoster" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(d.poster)}" alt="Poster ${esc(d.title)}">`:'<div class="detailPoster"></div>'}
+      ${d.poster?`<img class="detailPoster" referrerpolicy="no-referrer" onerror="this.outerHTML='<div class=detailPoster></div>'" src="${esc(d.poster)}" alt="Poster ${esc(d.title)}">`:'<div class="detailPoster"></div>'}
       <div><h1>${esc(d.title)}</h1>${d.otherTitle?`<p class="muted">${esc(d.otherTitle)}</p>`:''}
       <div class="labels">${labels.map(x=>`<span class="label">${esc(x)}</span>`).join('')}</div>
       ${d.description?`<p class="desc">${esc(d.description)}</p>`:''}
@@ -362,7 +362,7 @@ async function resolve(server){
 }
 function loadHistory(){try{const raw=JSON.parse(localStorage.getItem('mtv-history')||'null');if(Array.isArray(raw))return raw;if(raw&&raw.v===2&&Array.isArray(raw.items))return raw.items}catch(e){}return[]}
 function storeHistory(items){try{localStorage.setItem('mtv-history',JSON.stringify({v:2,items:items.slice(0,60)}))}catch(e){}}
-function histCard(x,i){return `<div class="histCard"><button type="button" class="open" onclick="film(decodeURIComponent('${enc(x.film)}'),decodeURIComponent('${enc(x.ep)}'),decodeURIComponent('${enc(x.epTitle||'')}'))">${x.poster?`<img loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(x.poster)}" alt="">`:`<span class="noimg">MTV</span>`}<span><span class="ht">${esc(x.title)}</span><span class="hm">${esc(x.epTitle||'')} · ${esc(sourceName(x.film))} · ${new Date(x.at).toLocaleString('vi-VN')}</span></span></button><button type="button" class="delBtn" aria-label="Xóa ${esc(x.title)} khỏi lịch sử" onclick="deleteHistory(${i})">×</button></div>`}
+function histCard(x,i){return `<div class="histCard"><button type="button" class="open" onclick="film(decodeURIComponent('${enc(x.film)}'),decodeURIComponent('${enc(x.ep)}'),decodeURIComponent('${enc(x.epTitle||'')}'))">${x.poster?`<img loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.outerHTML='<span class=noimg>MTV</span>'" src="${esc(x.poster)}" alt="">`:`<span class="noimg">MTV</span>`}<span><span class="ht">${esc(x.title)}</span><span class="hm">${esc(x.epTitle||'')} · ${esc(sourceName(x.film))} · ${new Date(x.at).toLocaleString('vi-VN')}</span></span></button><button type="button" class="delBtn" aria-label="Xóa ${esc(x.title)} khỏi lịch sử" onclick="deleteHistory(${i})">×</button></div>`}
 function deleteHistory(i){const h=loadHistory();h.splice(i,1);storeHistory(h);if(lastView==='history')showHistory();else home()}
 function clearHistory(){if(confirm('Xóa toàn bộ lịch sử xem trên trình duyệt này?')){storeHistory([]);showHistory()}}
 function saveHistory(){
