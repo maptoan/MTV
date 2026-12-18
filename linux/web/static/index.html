@@ -74,6 +74,25 @@
   .histCard .hm{color:var(--muted);font-size:13px}
   .delBtn{background:none;border:1px solid var(--ctl);color:var(--muted);border-radius:10px;min-width:44px;min-height:44px;cursor:pointer;font-size:16px;flex:none}
   .delBtn:hover{color:var(--danger);border-color:var(--danger)}
+  .detail{position:relative;border-radius:16px;overflow:hidden;border:1px solid var(--border);background:var(--surface);margin-top:14px}
+  .backdrop{position:absolute;inset:0;background-size:cover;background-position:center top;filter:blur(28px) brightness(.45);transform:scale(1.2)}
+  .detailInner{position:relative;display:grid;grid-template-columns:220px 1fr;gap:20px;padding:20px}
+  .detailPoster{width:220px;aspect-ratio:2/3;object-fit:cover;border-radius:12px;background:var(--surface2)}
+  .labels{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+  .label{background:rgba(11,11,15,.72);border:1px solid var(--ctl);color:var(--text);border-radius:999px;padding:3px 10px;font-size:13px}
+  .desc{max-width:75ch}
+  .epGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:8px;margin:10px 0}
+  .ep{min-height:44px;background:var(--surface2);color:var(--text);border:1px solid var(--ctl);border-radius:10px;cursor:pointer;padding:8px 6px}
+  .ep:hover{border-color:var(--accent)}
+  .ep.on{background:var(--btn);border-color:var(--btn);color:#fff;font-weight:700}
+  details.epGroup{margin:10px 0}details.epGroup summary{min-height:44px;line-height:44px;cursor:pointer;color:var(--accent);font-weight:600}
+  .seg{display:inline-flex;flex-wrap:wrap;gap:0;border:1px solid var(--ctl);border-radius:12px;overflow:hidden}
+  .seg button{min-height:44px;background:var(--surface2);color:var(--text);border:0;border-right:1px solid var(--border);padding:9px 14px;cursor:pointer}
+  .seg button:last-child{border-right:0}
+  .seg button.on{background:var(--accent-soft);color:var(--accent);font-weight:700;opacity:1}
+  .navBtns{display:flex;gap:10px;flex-wrap:wrap;margin:12px 0}
+  .navBtns .btn{flex:1;min-width:160px}
+  @media(max-width:640px){.detailInner{grid-template-columns:120px 1fr;gap:14px;padding:14px}.detailPoster{width:120px}h1{font-size:21px}}
   footer{border-top:1px solid var(--border);max-width:1320px;margin:24px auto 0;padding:14px;color:var(--muted);font-size:13px;display:flex;gap:18px;flex-wrap:wrap}
   footer a{display:inline-flex;align-items:center;min-height:44px}
   @media(max-width:640px){.grid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}header{gap:4px;padding:4px 8px;min-height:52px}.brand span{display:none}.brand svg{width:30px;height:30px}input,select,button.btn{padding:8px;font-size:15px}.search button{padding:8px 10px}}
@@ -123,6 +142,7 @@ let appliedFilters=null, skelTimer=null, retryFn=null, suppressHashPush=false, l
 const SOURCE_NAMES={'yanhh3d.ee':'YanHH3D','hoathinh3d.ee':'Hoạt Hình 3D','hhkungfu.ee':'HH Kungfu','phimmois.pro':'Phim Mới','phimmois.fun':'Phim Mới','mephim.ddns.net':'Mê Phim','kkphim.com':'KKPhim','vsmov.com':'VSMOV','sc.k-20.xyz':'CLB Phim Xưa','dexter.pw':'Phim Âu Mỹ 4K'};
 function hostOf(u){try{return new URL(u,location.href).hostname.replace(/^www\./,'')}catch(e){return ''}}
 function sourceName(hostOrUrl){const h=String(hostOrUrl||'').includes('://')?hostOf(hostOrUrl):String(hostOrUrl||'').replace(/^www\./,'');return SOURCE_NAMES[h]||(h?h.split('.')[0].replace(/^./,c=>c.toUpperCase()):'Nguồn phim')}
+function serverName(sv){const l=(sv.label||'').trim();if(sv.type==='m3u8')return 'HLS (bỏ quảng cáo)';if(sv.type==='page')return 'Trang gốc';if(sv.type==='embed'&&(!l||l.toLowerCase()==='embed'))return 'Trình phát nhúng';return l||'Máy chủ phát'}
 function setTitle(t){document.title=t?t+' - MTV':'MTV'}
 function loading(label){app.setAttribute('aria-busy','true');clearTimeout(skelTimer);skelTimer=setTimeout(()=>{app.innerHTML='<p class="muted" role="status">'+esc(label||'Đang tải…')+'</p><div class="grid" aria-hidden="true">'+'<div class="skel"><div class="poster"></div><div class="line"></div><div class="line short"></div></div>'.repeat(12)+'</div>'},180)}
 function done(html){clearTimeout(skelTimer);app.setAttribute('aria-busy','false');app.innerHTML=html}
@@ -239,23 +259,43 @@ function backToBrowse(){
   done(`<h2>${esc(browseState.summary)}</h2><div class="grid">${browseState.films.map((f,i)=>filmCard(f,null,i)).join('')}</div>`+
     (browseState.hasNext?`<div class="row"><button class="btn" onclick="browse(${browseState.page+1},true)">Xem thêm</button></div>`:''));
 }
+function epButtons(eps){return `<div class="epGrid">${eps.map(e=>`<button type="button" class="ep" data-ep="${esc(e.url)}" aria-pressed="false" onclick="play(decodeURIComponent('${enc(e.url)}'),decodeURIComponent('${enc(e.title)}'))">${esc(e.title)}</button>`).join('')}</div>`}
+function epGroupHtml(g,focusEp){
+  if(g.episodes.length<=50)return `<h2>${esc(g.name)}</h2>${epButtons(g.episodes)}`;
+  let h=`<h2>${esc(g.name)} (${g.episodes.length} tập)</h2>`;
+  for(let i=0;i<g.episodes.length;i+=50){
+    const chunk=g.episodes.slice(i,i+50);
+    const open=focusEp?chunk.some(e=>e.url===focusEp):i===0;
+    h+=`<details class="epGroup"${open?' open':''}><summary>Tập ${i+1}–${i+chunk.length}</summary>${epButtons(chunk)}</details>`;
+  }
+  return h;
+}
 async function film(url,autoEp,autoEpTitle){
-  retryFn=()=>film(url);loading('Đang tải chi tiết…');
+  retryFn=()=>film(url,autoEp,autoEpTitle);loading('Đang tải chi tiết…');
   try{
     const d=await api('/api/film?url='+encodeURIComponent(url));
-    curFilm=d;
-    done((browseState?'<div class="row"><button class="btn" onclick="backToBrowse()">← Kết quả lọc</button></div>':'')+`<h2>${esc(d.title)}</h2>${d.otherTitle?`<p class="muted">${esc(d.otherTitle)}</p>`:''}
-      ${d.poster?`<img referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(d.poster)}" style="max-width:220px;border-radius:10px" alt="">`:''}
-      ${d.info?`<p class="muted">${esc(d.info)}</p>`:''}${d.description?`<p>${esc(d.description)}</p>`:''}
+    curFilm=d;setTitle(d.title);lastView='film';
+    const hist=loadHistory().find(x=>x.film===d.url);
+    const firstEp=d.groups.length&&d.groups[0].episodes.length?d.groups[0].episodes[0]:null;
+    const labels=[sourceName(d.url),...(d.info?d.info.split('•').map(x=>x.trim()).filter(Boolean):[])];
+    const watchBtn=hist&&hist.ep?`<button class="btn primary" onclick="play(decodeURIComponent('${enc(hist.ep)}'),decodeURIComponent('${enc(hist.epTitle||'')}'))">▶ Xem tiếp ${esc(hist.epTitle||'')}</button>`
+      :firstEp?`<button class="btn primary" onclick="play(decodeURIComponent('${enc(firstEp.url)}'),decodeURIComponent('${enc(firstEp.title)}'))">▶ Xem ngay</button>`:'';
+    done((browseState?'<div class="row"><button class="btn" onclick="backToBrowse()">← Kết quả lọc</button></div>':'')+
+      `<section class="detail">${d.poster?`<div class="backdrop" style="background-image:url(&quot;${esc(d.poster)}&quot;)" aria-hidden="true"></div>`:''}<div class="detailInner">
+      ${d.poster?`<img class="detailPoster" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(d.poster)}" alt="Poster ${esc(d.title)}">`:'<div class="detailPoster"></div>'}
+      <div><h1>${esc(d.title)}</h1>${d.otherTitle?`<p class="muted">${esc(d.otherTitle)}</p>`:''}
+      <div class="labels">${labels.map(x=>`<span class="label">${esc(x)}</span>`).join('')}</div>
+      ${d.description?`<p class="desc">${esc(d.description)}</p>`:''}
+      <div class="row">${watchBtn}</div></div></div></section>
       <div id="stage"></div>
-      ${d.groups.length?d.groups.map(g=>`<h2>${esc(g.name)}</h2><div class="row">${g.episodes.map(e=>`<button class="ep" onclick="play(decodeURIComponent('${enc(e.url)}'),decodeURIComponent('${enc(e.title)}'))">${esc(e.title)}</button>`).join('')}</div>`).join(''):'<p class="muted">Nguồn chưa có danh sách tập cho phim này. Thử tìm phim này ở nguồn khác.</p>'}`);
+      ${d.groups.length?d.groups.map(g=>epGroupHtml(g,autoEp||(hist&&hist.ep))).join(''):'<div class="box"><p class="muted">Nguồn chưa có danh sách tập cho phim này. Thử tìm phim này ở nguồn khác.</p><div class="row"><button class="btn" onclick="document.getElementById(\'q\').value=decodeURIComponent(\'${enc(d.title)}\');search()">Tìm ở mọi nguồn</button></div></div>'}`);
     window.scrollTo(0,0);
     if(autoEp)play(autoEp,autoEpTitle||'');
   }catch(e){fail(e)}
 }
 function posKey(ep){return 'mtv-pos:'+ep}
 async function play(ep,title){
-  curEp={url:ep,title};triedServers=[];clearTimeout(embedTimer);
+  curEp={url:ep,title};triedServers=[];clearTimeout(embedTimer);document.querySelectorAll('.ep[data-ep]').forEach(b=>{const on=b.dataset.ep===ep;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on))});
   const stage=document.getElementById('stage');
   stage.innerHTML='<p class="muted">Đang lấy link phát…</p>';
   try{await resolve('')}catch(e){stage.innerHTML=`<p class="err">${esc(e.message||e)}</p>`}
@@ -293,14 +333,14 @@ async function resolve(server){
     }else{
       inner=`<iframe id="player" sandbox="allow-scripts allow-presentation" referrerpolicy="no-referrer" allow="autoplay; fullscreen; encrypted-media" allowfullscreen src="/player/embed?token=${j.embedToken}"></iframe>`;
     }
-    inner+=`<div class="row"><span class="muted">Không phát được?</span><a href=\"${esc(safeUrl(j.epUrl||j.embedUrl))}\" target="_blank" rel="noopener"><button>Mở trang tập gốc ở tab mới</button></a></div>`;
+    inner+=`<div class="row"><span class="muted">Không phát được?</span><a href=\"${esc(safeUrl(j.epUrl||j.embedUrl))}\" target="_blank" rel="noopener"><button class="btn">Mở trang tập gốc ở tab mới</button></a></div>`;
   }else{
-    inner=`<div class="row"><a href=\"${esc(safeUrl(j.url))}\" target="_blank" rel="noopener"><button>Mở trang tập ở tab mới</button></a></div>
+    inner=`<div class="row"><a href=\"${esc(safeUrl(j.url))}\" target="_blank" rel="noopener"><button class="btn">Mở trang tập ở tab mới</button></a></div>
            <p class="muted">Nguồn này chỉ có trình phát trên trang của nó.</p>`;
   }
-  const srv=curServers.length?`<div class="row"><span class="muted">Máy chủ phát:</span>${curServers.map(s=>{const on=s.type===curServer;const tried=!on&&triedServers.indexOf(s.type)>=0;return `<button ${on?'disabled aria-pressed="true" style="border-color:#fb923c;color:#fb923c"':''} onclick="resolve(decodeURIComponent('${enc(s.type)}'))">${esc(s.label)}${on?' (đang dùng)':tried?' (đã thử)':''}</button>`}).join('')}</div>`:'';
+  const srv=curServers.length?`<div class="row"><span class="muted">Máy chủ phát:</span><span class="seg" role="group" aria-label="Máy chủ phát">${curServers.map(s=>{const on=s.type===curServer;const tried=!on&&triedServers.indexOf(s.type)>=0;return `<button type="button" class="${on?'on':''}" ${on?'disabled aria-pressed="true"':''} onclick="resolve(decodeURIComponent('${enc(s.type)}'))">${on?'✓ ':''}${esc(serverName(s))}${tried?' (đã thử)':''}</button>`}).join('')}</span></div>`:'';
   let nav='';
-  if(curFilm&&curFilm.groups){for(const g of curFilm.groups){const i=g.episodes.findIndex(e=>e.url===curEp.url);if(i>=0){const pv=g.episodes[i-1],nx=g.episodes[i+1];nav='<div class="row">'+(pv?`<button onclick="play(decodeURIComponent('${enc(pv.url)}'),decodeURIComponent('${enc(pv.title)}'))">← Tập trước (${esc(pv.title)})</button>`:'')+(nx?`<button onclick="play(decodeURIComponent('${enc(nx.url)}'),decodeURIComponent('${enc(nx.title)}'))">Tập tiếp theo (${esc(nx.title)}) →</button>`:'')+'</div>';break}}}
+  if(curFilm&&curFilm.groups){for(const g of curFilm.groups){const i=g.episodes.findIndex(e=>e.url===curEp.url);if(i>=0){const pv=g.episodes[i-1],nx=g.episodes[i+1];nav='<div class="navBtns">'+(pv?`<button class="btn" onclick="play(decodeURIComponent('${enc(pv.url)}'),decodeURIComponent('${enc(pv.title)}'))">← Tập trước (${esc(pv.title)})</button>` :'')+(nx?`<button class="btn primary" onclick="play(decodeURIComponent('${enc(nx.url)}'),decodeURIComponent('${enc(nx.title)}'))">Tập tiếp theo (${esc(nx.title)}) →</button>`:'')+'</div>';break}}}
   stage.innerHTML=`<h2>${esc(curFilm?curFilm.title:'')} — ${esc(curEp.title)}</h2>${inner}${nav}${srv}`;
   if(j.mode==='embed'&&j.embedMode==='proxied'){
     // Streamfree kẹt vòng xoay không báo lỗi: 15s không chuyển thì báo rõ

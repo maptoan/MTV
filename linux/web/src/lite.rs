@@ -191,26 +191,74 @@ pub async fn lite_film(State(app): State<App>, Query(q): Query<Q>) -> Response {
     match cbtv::site::detail(&url).await {
         Ok(d) => {
             let mut body = format!("<h1>{}</h1>", esc(&d.title));
-            if let Some(p) = d.poster.as_deref().filter(|p| p.starts_with("https://")) {
-                body.push_str(&format!("<img src=\"{}\" style=\"max-width:180px;border-radius:8px\" alt=\"\" referrerpolicy=\"no-referrer\">", esc(p)));
+            if let Some(o) = &d.other_title {
+                body.push_str(&format!("<p class=\"note\">{}</p>", esc(o)));
             }
+            if let Some(p) = d.poster.as_deref().filter(|p| p.starts_with("https://")) {
+                body.push_str(&format!("<img class=\"detailPoster\" src=\"{}\" alt=\"Poster {}\" referrerpolicy=\"no-referrer\">", esc(p), esc(&d.title)));
+            }
+            let mut labels = vec![theme::source_name(&cbtv::site::host_of(&url).unwrap_or_default())];
+            if let Some(info) = &d.info {
+                labels.extend(info.split('•').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()));
+            }
+            body.push_str("<div class=\"labels\">");
+            for l in &labels {
+                body.push_str(&format!("<span class=\"label\">{}</span>", esc(l)));
+            }
+            body.push_str("</div>");
             if let Some(desc) = &d.description {
                 let short: String = desc.chars().take(600).collect();
-                body.push_str(&format!("<p class=\"note\">{}</p>", esc(&short)));
+                body.push_str(&format!("<p>{}</p>", esc(&short)));
             }
+            if let Some(first) = d.groups.first().and_then(|g| g.episodes.first()) {
+                body.push_str(&format!("<p><a class=\"ep big\" href=\"/lite/watch?ep={}&amp;film={}\">▶ Xem ngay</a></p>", enc(&first.url), enc(&url)));
+            }
+            body.push_str("<div class=\"clear\"></div>");
             if d.groups.is_empty() {
-                body.push_str("<p class=\"warn\">Nguồn chưa có danh sách tập cho phim này.</p>");
+                body.push_str("<div class=\"box\"><p class=\"warn\">Nguồn chưa có danh sách tập cho phim này. Thử tìm phim này ở nguồn khác.</p></div>");
             }
             for g in &d.groups {
                 body.push_str(&format!("<h2>{}</h2>", esc(&g.name)));
-                for ep in g.episodes.iter().take(300) {
-                    body.push_str(&format!("<a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}\">{}</a>", enc(&ep.url), enc(&url), esc(&ep.title)));
+                let eps: Vec<_> = g.episodes.iter().take(600).collect();
+                if eps.len() <= 50 {
+                    for ep in &eps {
+                        body.push_str(&format!("<a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}\">{}</a>", enc(&ep.url), enc(&url), esc(&ep.title)));
+                    }
+                } else {
+                    for (ci, chunk) in eps.chunks(50).enumerate() {
+                        body.push_str(&format!("<details{}><summary>Tập {}–{}</summary>", if ci == 0 { " open" } else { "" }, ci * 50 + 1, ci * 50 + chunk.len()));
+                        for ep in chunk {
+                            body.push_str(&format!("<a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}\">{}</a>", enc(&ep.url), enc(&url), esc(&ep.title)));
+                        }
+                        body.push_str("</details>");
+                    }
                 }
             }
             page(&d.title, &body).into_response()
         }
         Err(e) => err_page(&cbtv::util::friendly(&e)),
     }
+}
+
+fn server_links(ep: &str, film: Option<&str>, servers: &[Server], current: &str) -> String {
+    if servers.len() <= 1 {
+        return String::new();
+    }
+    let mut h = String::from("<p class=\"note\">Máy chủ phát: ");
+    for sv in servers {
+        let on = sv.kind == current;
+        h.push_str(&format!(
+            "<a class=\"ep{}\" href=\"/lite/watch?ep={}&amp;film={}&amp;server={}\">{}{}</a>",
+            if on { " on" } else { "" },
+            enc(ep),
+            enc(film.unwrap_or("")),
+            enc(&sv.kind),
+            if on { "✓ " } else { "" },
+            esc(&theme::server_name(&sv.label, &sv.kind))
+        ));
+    }
+    h.push_str("</p>");
+    h
 }
 
 pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Query<Q>) -> Response {
@@ -243,7 +291,7 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
                     }
                     if i + 1 < g.episodes.len() {
                         let n = &g.episodes[i + 1];
-                        body.push_str(&format!("<a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}\">Tập tiếp theo ({}) →</a>", enc(&n.url), enc(f), esc(&n.title)));
+                        body.push_str(&format!("<a class=\"ep big\" href=\"/lite/watch?ep={}&amp;film={}\">Tập tiếp theo ({}) →</a>", enc(&n.url), enc(f), esc(&n.title)));
                     }
                     body.push_str("</p>");
                     break;
@@ -251,18 +299,12 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
             }
         }
     }
-    if src.servers.len() > 1 {
-        body.push_str("<p class=\"note\">Đổi máy chủ phát: ");
-        for s in &src.servers {
-            body.push_str(&format!("<a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}&amp;server={}\">{}</a>", enc(&ep), enc(film.as_deref().unwrap_or("")), enc(&s.kind), esc(&s.label)));
-        }
-        body.push_str("</p>");
-    }
     let want = q.server.clone().unwrap_or_default();
     if src.page_only() || want == EpisodeSource::PAGE_SERVER {
+        body.push_str(&server_links(&ep, film.as_deref(), &src.servers, EpisodeSource::PAGE_SERVER));
         body.push_str(&format!(
             "<p class=\"warn\">Nguồn này chỉ có trình phát của trang gốc, có thể kèm quảng cáo.</p>\
-<iframe src=\"{}\" sandbox=\"allow-scripts allow-presentation\" allow=\"autoplay; fullscreen; encrypted-media\" referrerpolicy=\"no-referrer\" allowfullscreen></iframe>",
+<div class=\"frame\"><iframe src=\"{}\" sandbox=\"allow-scripts allow-presentation\" allow=\"autoplay; fullscreen; encrypted-media\" referrerpolicy=\"no-referrer\" allowfullscreen></iframe></div>",
             esc(&ep)
         ));
         return page("Xem phim", &body).into_response();
@@ -276,6 +318,7 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
     let server = src.servers.iter().find(|s| s.kind == want)
         .or_else(|| if prefer_embed { super::default_server(&src.servers) } else { None })
         .or_else(|| src.servers.first()).cloned();
+    body.push_str(&server_links(&ep, film.as_deref(), &src.servers, server.as_ref().map(|x| x.kind.as_str()).unwrap_or("")));
     let video = match cbtv::site::video_of_pref(&src, server.as_ref(), !can_hls).await {
         Ok(v) => v,
         Err(e) => return err_page(&cbtv::util::friendly(&e)),
@@ -289,7 +332,7 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
         let enc_url: String = url::form_urlencoded::byte_serialize(video.url.as_bytes()).collect();
         body.push_str(&format!(
             "<p class=\"note\">Máy chủ dự phòng KKPhim. Không phát được? Đổi máy chủ phát phía trên.</p>\
-<iframe src=\"https://player.phimapi.com/player/?url={enc_url}\" sandbox=\"allow-scripts allow-same-origin allow-presentation\" allow=\"autoplay; fullscreen; encrypted-media\" referrerpolicy=\"no-referrer\" allowfullscreen></iframe>"
+<div class=\"frame\"><iframe src=\"https://player.phimapi.com/player/?url={enc_url}\" sandbox=\"allow-scripts allow-same-origin allow-presentation\" allow=\"autoplay; fullscreen; encrypted-media\" referrerpolicy=\"no-referrer\" allowfullscreen></iframe></div>"
         ));
     } else if is_hls && !video.file {
         // Safari cũ phát HLS gốc; manifest qua token để cắt quảng cáo phía máy chủ.
@@ -309,7 +352,7 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
                 "<p class=\"warn\">Trình duyệt này không phát trực tiếp định dạng HLS. Hãy mở <a href=\"/?full=1\">bản đầy đủ</a> để xem phim này.</p>"
             });
         }
-        body.push_str(&format!("<video controls playsinline webkit-playsinline preload=\"metadata\" referrerpolicy=\"no-referrer\" src=\"{}\">{}</video>", esc(&vsrc), track));
+        body.push_str(&format!("<div class=\"frame\"><video controls playsinline webkit-playsinline preload=\"metadata\" referrerpolicy=\"no-referrer\" src=\"{}\">{}</video></div>", esc(&vsrc), track));
         if ep_host.contains("vsmov") {
             body.push_str("<p class=\"warn\">Nguồn này dùng đoạn phim ngụy trang, Safari đời cũ thường không phát được. Hãy thử máy chủ phát khác hoặc bản đầy đủ trên máy mới.</p>");
         }
@@ -318,7 +361,7 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
             enc(&ep)
         ));
     } else if is_hls {
-        body.push_str(&format!("<video controls playsinline webkit-playsinline preload=\"metadata\" referrerpolicy=\"no-referrer\" src=\"{}\"></video>", esc(&video.url)));
+        body.push_str(&format!("<div class=\"frame\"><video controls playsinline webkit-playsinline preload=\"metadata\" referrerpolicy=\"no-referrer\" src=\"{}\"></video></div>", esc(&video.url)));
     } else {
         // Qua /player/embed (token): nguồn khóa Referer như streamfree được
         // máy chủ tải hộ; sandbox không allow-same-origin để mã nguồn không
@@ -331,7 +374,7 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
         };
         body.push_str(&format!(
             "<p class=\"note\">Nguồn nhúng, có thể kèm quảng cáo của trang gốc. Không phát được? <a href=\"{}\" target=\"_blank\" rel=\"noopener\">Mở trang tập gốc</a>.</p>\
-<iframe src=\"{}\" sandbox=\"{}\" allow=\"autoplay; fullscreen; encrypted-media\" referrerpolicy=\"no-referrer\" allowfullscreen></iframe>",
+<div class=\"frame\"><iframe src=\"{}\" sandbox=\"{}\" allow=\"autoplay; fullscreen; encrypted-media\" referrerpolicy=\"no-referrer\" allowfullscreen></iframe></div>",
             esc(&ep),
             esc(&isrc),
             sandbox
