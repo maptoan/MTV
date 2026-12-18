@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod auth;
+mod browse;
 mod lite;
 
 const LIVE_SITES: &[&str] = &[
@@ -54,6 +55,7 @@ struct App {
     meta_sem: Arc<tokio::sync::Semaphore>,
     tokens: Arc<Mutex<HashMap<String, TokenEntry>>>,
     home_cache: Arc<Mutex<Option<(Instant, Value)>>>,
+    browse_cache: Arc<Mutex<HashMap<String, (Instant, Value)>>>,
     bytes: Arc<AtomicU64>,
     auth: Arc<auth::Auth>,
 }
@@ -337,6 +339,12 @@ struct Q {
     sub: Option<String>,
     direct: Option<String>,
     next: Option<String>,
+    kind: Option<String>,
+    genre: Option<String>,
+    country: Option<String>,
+    year: Option<String>,
+    page: Option<i64>,
+    cursor: Option<i64>,
 }
 
 async fn healthz(State(app): State<App>) -> Json<Value> {
@@ -350,7 +358,7 @@ async fn api_sites() -> Json<Value> {
         .iter()
         .map(|s| {
             let host = cbtv::site::host_of(s).unwrap_or_default();
-            json!({ "url": s, "host": host, "name": cbtv::site::display_name(&host), "resting": cbtv::feed::resting(&host) })
+            json!({ "url": s, "host": host, "name": cbtv::site::display_name(&host), "resting": cbtv::feed::resting(&host), "capability": browse::capability(s) })
         })
         .collect();
     Json(json!({ "sites": sites }))
@@ -373,7 +381,7 @@ async fn api_home(State(app): State<App>) -> ApiResult<Json<Value>> {
         .filter(|r| !r.cards.is_empty())
         .map(|r| {
             json!({
-                "id": r.id, "title": r.title,
+                "id": r.id, "title": r.title, "more": r.more,
                 "cards": r.cards.iter().take(40).map(|c| json!({ "film": c.film, "chip": c.chip })).collect::<Vec<_>>()
             })
         })
@@ -443,6 +451,57 @@ async fn api_list(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<
     Ok(Json(serde_json::to_value(page).unwrap_or(json!({}))))
 }
 
+pub async fn browse_page(app: &App, p: &browse::Params) -> ApiResult<Value> {
+    let (url, note) = browse::browse_url(p, LIVE_SITES).map_err(ApiErr::bad)?;
+    let key = format!("{}|{}|{}|{}|{}|{}|{}", p.site, p.kind, p.genre, p.country, p.year, p.page, p.cursor);
+    {
+        let c = app.browse_cache.lock().unwrap();
+        if let Some((at, v)) = c.get(&key) {
+            let ttl = if v.get("films").and_then(|f| f.as_array()).map(|a| a.is_empty()).unwrap_or(true) { 60 } else { 180 };
+            if at.elapsed() < Duration::from_secs(ttl) {
+                return Ok(v.clone());
+            }
+        }
+    }
+    let _p = app.permit().await?;
+    let page = cbtv::site::list(&url).await?;
+    let mut films = page.films.clone();
+    for sec in &page.sections { films.extend(sec.films.iter().cloned()); }
+    let has_next = page.next_url.is_some() && !films.is_empty();
+    let next_cursor = page.next_url.as_deref().and_then(|u| {
+        u.split("skip=").nth(1).and_then(|x| x.trim_end_matches(".json").parse::<i64>().ok())
+    });
+    let v = json!({
+        "films": films, "page": p.page, "hasNext": has_next,
+        "nextPage": if has_next { Some(p.page + 1) } else { None },
+        "nextCursor": next_cursor, "note": note,
+        "applied": { "site": p.site, "kind": p.kind, "genre": p.genre, "country": p.country, "year": p.year }
+    });
+    {
+        let mut c = app.browse_cache.lock().unwrap();
+        c.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(180));
+        if c.len() >= 200 { c.clear(); }
+        c.insert(key, (Instant::now(), v.clone()));
+    }
+    Ok(v)
+}
+
+pub fn browse_params(q: &Q) -> browse::Params {
+    browse::Params {
+        site: q.site.clone().filter(|s| !s.is_empty()).unwrap_or_else(|| "https://www.kkphim.com".into()),
+        kind: q.kind.clone().unwrap_or_default(),
+        genre: q.genre.clone().unwrap_or_default(),
+        country: q.country.clone().unwrap_or_default(),
+        year: q.year.clone().unwrap_or_default(),
+        page: q.page.unwrap_or(1),
+        cursor: q.cursor.unwrap_or(0),
+    }
+}
+
+async fn api_browse(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<Value>> {
+    Ok(Json(browse_page(&app, &browse_params(&q)).await?))
+}
+
 async fn api_film(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<Value>> {
     let url = check_user_url(q.url.as_deref().unwrap_or(""))?;
     let _p = app.permit().await?;
@@ -458,6 +517,10 @@ async fn api_source(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Jso
         "epUrl": src.ep_url, "servers": src.servers, "pageMode": src.page_mode,
         "directEmbed": src.direct_embed, "next": src.next
     })))
+}
+
+pub fn is_streamfree(url: &str) -> bool {
+    cbtv::site::host_of(url).map(|h| h == "streamfree.vip" || h.ends_with(".streamfree.vip")).unwrap_or(false)
 }
 
 async fn api_resolve(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<Value>> {
@@ -490,13 +553,21 @@ async fn api_resolve(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Js
             "mode": "file", "url": video.url, "subs": subs,
             "servers": src.servers, "server": server.map(|s| s.kind)
         })))
-    } else {
+    } else if is_streamfree(&video.url) {
         let tok = app.issue(&video.url, &ep, "embed");
         Ok(Json(json!({
-            "mode": "embed", "embedToken": tok, "embedUrl": video.url, "epUrl": ep,
-            "embedSandbox": cbtv::site::host_of(&video.url).map(|h| h.ends_with("streamfree.vip")).unwrap_or(false),
+            "mode": "embed", "embedMode": "proxied", "embedToken": tok, "embedUrl": video.url, "epUrl": ep,
             "servers": src.servers, "server": server.map(|s| s.kind)
         })))
+    } else if video.url.starts_with("https://") {
+        // Nhúng thẳng như /lite (đã chứng minh xem được): qua trang bọc bị CSP
+        // sandbox làm origin mờ, trình phát nguồn đen màn hình.
+        Ok(Json(json!({
+            "mode": "embed", "embedMode": "direct", "embedUrl": video.url, "epUrl": ep,
+            "servers": src.servers, "server": server.map(|s| s.kind)
+        })))
+    } else {
+        Ok(Json(json!({ "mode": "page", "url": ep, "servers": src.servers, "server": server.map(|s| s.kind) })))
     }
 }
 
@@ -530,7 +601,6 @@ async fn api_sub(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Respon
 
 // ---------- Trang phát ----------
 const HLS_HTML: &str = include_str!("../../../app/src/main/assets/hls.html");
-const PLAYER_HTML: &str = include_str!("../../../app/src/main/assets/player.html");
 const HLS_LIGHT: &str = include_str!("../../../app/src/main/assets/hls.light.min.js");
 const HLS_FULL: &str = include_str!("../../../app/src/main/assets/hls.min.js");
 const AGENT_WEB: &str = include_str!("../static/player-agent-web.js");
@@ -622,8 +692,10 @@ async fn player_embed(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<H
     // cùng origin (chèn <base> để tài nguyên tương đối vẫn về streamfree);
     // iframe phía trang cha dùng sandbox không allow-same-origin nên mã của
     // nguồn không chạm được phiên/lịch sử MTV.
-    let host = cbtv::site::host_of(&e.url).unwrap_or_default();
-    if host.ends_with("streamfree.vip") {
+    if !is_streamfree(&e.url) {
+        return Err(ApiErr::new(StatusCode::FORBIDDEN, "Trình phát này nhúng thẳng, không qua máy chủ"));
+    }
+    if true {
         let _p = app.meta_permit().await?;
         if let Ok((final_url, body, _ct)) = fetch_pinned(&e.url, &e.referer).await {
             let html = String::from_utf8_lossy(&body).to_string();
@@ -644,8 +716,7 @@ async fn player_embed(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<H
         }
         // Tải hộ thất bại: rơi về iframe thẳng như cũ (có thể bị khóa Referer).
     }
-    let esc = e.url.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
-    Ok(Html(PLAYER_HTML.replace("{{SRC}}", &esc)))
+    Err(ApiErr::new(StatusCode::BAD_GATEWAY, "Không tải hộ được trình phát nguồn"))
 }
 
 async fn asset_js(axum::extract::Path(name): axum::extract::Path<String>) -> ApiResult<Response> {
@@ -704,7 +775,7 @@ async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) 
     h.insert("x-robots-tag", X_ROBOTS_TAG.parse().unwrap());
     h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
     h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
-    if public || path.starts_with("/lite") {
+    if public || path.starts_with("/lite") || path == "/" {
         h.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
     }
     h.insert(
@@ -732,6 +803,8 @@ fn router(app: App) -> Router {
         .route("/lite/search", get(lite::lite_search))
         .route("/lite/film", get(lite::lite_film))
         .route("/lite/watch", get(lite::lite_watch))
+        .route("/lite/browse", get(lite::lite_browse))
+        .route("/lite/list", get(lite::lite_list))
         .route("/healthz", get(healthz))
         .route("/robots.txt", get(robots_txt))
         .route("/login", get(auth::login_get).post(auth::login_post))
@@ -742,6 +815,7 @@ fn router(app: App) -> Router {
         .route("/api/home", get(api_home))
         .route("/api/search", get(api_search))
         .route("/api/list", get(api_list))
+        .route("/api/browse", get(api_browse))
         .route("/api/film", get(api_film))
         .route("/api/source", get(api_source))
         .route("/api/resolve", get(api_resolve))
@@ -770,6 +844,7 @@ async fn main() {
         meta_sem: Arc::new(tokio::sync::Semaphore::new(2)),
         tokens: Arc::new(Mutex::new(HashMap::new())),
         home_cache: Arc::new(Mutex::new(None)),
+        browse_cache: Arc::new(Mutex::new(HashMap::new())),
         bytes: Arc::new(AtomicU64::new(0)),
         auth: auth::Auth::load(),
     };
@@ -854,7 +929,7 @@ mod tests {
         let s = strip_ads(m);
         assert!(!s.contains("segment_0001"), "{s}");
         assert!(s.contains("seg1.ts") && s.contains("seg2.ts") && s.contains("#EXT-X-ENDLIST"));
-        let app = App { sem: Arc::new(tokio::sync::Semaphore::new(4)), meta_sem: Arc::new(tokio::sync::Semaphore::new(2)), tokens: Arc::new(Mutex::new(HashMap::new())), home_cache: Arc::new(Mutex::new(None)), bytes: Arc::new(AtomicU64::new(0)), auth: auth::Auth::load() };
+        let app = App { sem: Arc::new(tokio::sync::Semaphore::new(4)), meta_sem: Arc::new(tokio::sync::Semaphore::new(2)), tokens: Arc::new(Mutex::new(HashMap::new())), home_cache: Arc::new(Mutex::new(None)), browse_cache: Arc::new(Mutex::new(HashMap::new())), bytes: Arc::new(AtomicU64::new(0)), auth: auth::Auth::load() };
         let r = rewrite_manifest(&app, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\n720/index.m3u8\n#EXTINF:6,\nseg.ts\n", "https://cdn.example.com/a/master.m3u8", "https://yanhh3d.ee/x");
         assert!(r.contains("/api/manifest?token="), "{r}");
         assert!(r.contains("https://cdn.example.com/a/seg.ts"), "{r}");

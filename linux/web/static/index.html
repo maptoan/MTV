@@ -37,6 +37,14 @@
   <button onclick="showHistory()">Lịch sử</button>
   <a href="/lite"><button>Bản nhẹ</button></a>
   <a href="/logout"><button>Đăng xuất</button></a>
+  <span id="filters" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;width:100%">
+    <select id="f-kind"><option value="">Phân nhóm: tất cả</option></select>
+    <select id="f-genre"><option value="">Thể loại: tất cả</option></select>
+    <select id="f-country"><option value="">Quốc gia: tất cả</option></select>
+    <select id="f-year"><option value="">Năm: tất cả</option></select>
+    <button onclick="browse(1,false)">Lọc phim</button>
+    <button onclick="clearFilters()">Xóa lọc</button>
+  </span>
 </header>
 <main id="app"><p class="muted">Đang tải…</p></main>
 <script>
@@ -44,7 +52,7 @@ const app=document.getElementById('app');
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const enc=s=>{try{return encodeURIComponent(String(s==null?'':s)).replace(/'/g,'%27')}catch(e){return ''}};
 const safeUrl=u=>{try{const x=new URL(String(u==null?'':u),location.href);if(x.protocol!=='https:'&&x.protocol!=='http:')return '#';x.username='';x.password='';return x.href}catch(e){return '#'}};
-let curFilm=null, curEp=null, curServers=[], saveTimer=null, curServer='', triedServers=[];
+let curFilm=null, curEp=null, curServers=[], saveTimer=null, curServer='', triedServers=[], sitesData=[], browseState=null, browseBusy=false;
 async function api(path){const r=await fetch(path);if(r.status===401){location.href='/login?next='+encodeURIComponent(location.pathname);throw new Error('Cần đăng nhập')}const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Lỗi '+r.status));return j}
 function filmCard(f,chip){return `<div class="card" onclick="film(decodeURIComponent('${enc(f.url)}'))">${f.poster?`<img loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(f.poster)}" alt="">`:''}<div>${esc(f.title)}${f.badge?`<br><span class="badge">${esc(f.badge)}</span>`:''}${chip?`<br><span class="muted">${esc(chip)}</span>`:''}</div></div>`}
 function fail(e){app.innerHTML=`<p class="err">${esc(e.message||e)}</p>`}
@@ -52,7 +60,16 @@ async function home(){
   app.innerHTML='<p class="muted">Đang tải trang chủ…</p>';
   try{
     const j=await api('/api/home');
-    app.innerHTML=j.rows.map(r=>`<h2>${esc(r.title)}</h2><div class="grid">${r.cards.map(c=>filmCard(c.film,c.chip)).join('')}</div>`).join('')||'<p>Chưa có phim.</p>';
+    app.innerHTML=j.rows.map(r=>`<h2>${esc(r.title)}</h2><div class="grid">${r.cards.map(c=>filmCard(c.film,c.chip)).join('')}</div>${r.more?`<div class="row"><button onclick="listMore(decodeURIComponent('${enc(r.more)}'))">Xem thêm</button></div>`:''}`).join('')||'<p>Chưa có phim.</p>';
+  }catch(e){fail(e)}
+}
+async function listMore(url){
+  app.innerHTML='<p class="muted">Đang tải danh sách…</p>';
+  try{
+    const j=await api('/api/list?url='+encodeURIComponent(url));
+    let films=j.films||[];for(const sec of j.sections||[])films=films.concat(sec.films);
+    app.innerHTML='<h2>Danh sách phim</h2>'+(films.length?`<div class="grid">${films.map(f=>filmCard(f)).join('')}</div>`:'<p>Danh sách này đang trống.</p>')+
+      (j.nextUrl?`<div class="row"><button onclick="listMore(decodeURIComponent('${enc(j.nextUrl)}'))">Trang sau</button></div>`:'');
   }catch(e){fail(e)}
 }
 async function search(){
@@ -69,12 +86,68 @@ async function search(){
     app.innerHTML=h;
   }catch(e){fail(e)}
 }
+
+function fillSelect(id,items,label){
+  const sel=document.getElementById(id);const cur=sel.value;
+  sel.innerHTML=`<option value="">${label}: tất cả</option>`;
+  if(!items||!items.length){sel.innerHTML=`<option value="">${label}: nguồn không hỗ trợ</option>`;sel.disabled=true;return}
+  sel.disabled=false;
+  for(const it of items){const o=document.createElement('option');o.value=it.slug!==undefined?it.slug:it;o.textContent=it.label!==undefined?it.label:it;sel.appendChild(o)}
+  sel.value=[...sel.options].some(o=>o.value===cur)?cur:'';
+}
+function syncFilters(){
+  const site=document.getElementById('site').value||'https://www.kkphim.com';
+  const s=sitesData.find(x=>x.url===site);const cap=s?s.capability:{};
+  fillSelect('f-kind',cap.kinds,'Phân nhóm');fillSelect('f-genre',cap.genres,'Thể loại');
+  fillSelect('f-country',cap.countries,'Quốc gia');fillSelect('f-year',cap.years,'Năm');
+}
+function clearFilters(){for(const id of['f-kind','f-genre','f-country','f-year'])document.getElementById(id).value='';history.replaceState(null,'','#');home()}
+async function browse(page,append){
+  if(browseBusy)return;browseBusy=true;
+  let site=document.getElementById('site').value;
+  if(!site){site='https://www.kkphim.com';document.getElementById('site').value=site;syncFilters()}
+  const kind=document.getElementById('f-kind').value,genre=document.getElementById('f-genre').value,
+        country=document.getElementById('f-country').value,year=document.getElementById('f-year').value;
+  const cursor=append&&browseState?browseState.nextCursor||0:0;
+  if(!append)app.innerHTML='<p class="muted">Đang lọc phim…</p>';
+  try{
+    const j=await api('/api/browse?site='+encodeURIComponent(site)+'&kind='+encodeURIComponent(kind)+'&genre='+encodeURIComponent(genre)+'&country='+encodeURIComponent(country)+'&year='+encodeURIComponent(year)+'&page='+page+'&cursor='+cursor);
+    const label=id=>{const sel=document.getElementById(id);return sel.value?sel.options[sel.selectedIndex].textContent:''};
+    const srcName=(sitesData.find(x=>x.url===site)||{}).name||site;
+    const summary=[srcName,label('f-kind'),label('f-genre'),label('f-country'),year].filter(Boolean).join(' · ');
+    let films=j.films||[];
+    if(append&&browseState){const seen=new Set(browseState.films.map(f=>f.url));films=browseState.films.concat(films.filter(f=>!seen.has(f.url)))}
+    browseState={site,kind,genre,country,year,page:j.page,hasNext:j.hasNext,nextCursor:j.nextCursor,films,summary,note:j.note};
+    history.replaceState(null,'','#browse?site='+encodeURIComponent(site)+'&kind='+encodeURIComponent(kind)+'&genre='+encodeURIComponent(genre)+'&country='+encodeURIComponent(country)+'&year='+encodeURIComponent(year));
+    let h=`<h2>${esc(summary)}</h2>`;
+    if(j.note)h+=`<p class="muted">${esc(j.note)}</p>`;
+    if(!films.length){
+      h+='<p>Không có phim nào khớp bộ lọc này.</p>';
+      for(const[id,name]of[['f-kind','phân nhóm'],['f-genre','thể loại'],['f-country','quốc gia'],['f-year','năm']]){
+        if(document.getElementById(id).value)h+=`<p><button onclick="document.getElementById('${id}').value='';browse(1,false)">Bỏ lọc ${name}</button></p>`;
+      }
+    }else{
+      h+=`<div class="grid">${films.map(f=>filmCard(f)).join('')}</div>`;
+      h+=`<p class="muted">Trang ${j.page} · đã hiện ${films.length} phim</p>`;
+      if(j.hasNext)h+=`<div class="row"><button id="moreBtn" onclick="browse(${j.nextPage},true)">Xem thêm</button></div>`;
+    }
+    app.innerHTML=h;
+  }catch(e){fail(e)}finally{browseBusy=false}
+}
+function backToBrowse(){
+  if(!browseState){home();return}
+  document.getElementById('site').value=browseState.site;syncFilters();
+  document.getElementById('f-kind').value=browseState.kind;document.getElementById('f-genre').value=browseState.genre;
+  document.getElementById('f-country').value=browseState.country;document.getElementById('f-year').value=browseState.year;
+  app.innerHTML=`<h2>${esc(browseState.summary)}</h2><div class="grid">${browseState.films.map(f=>filmCard(f)).join('')}</div>`+
+    (browseState.hasNext?`<div class="row"><button onclick="browse(${browseState.page+1},true)">Xem thêm</button></div>`:'');
+}
 async function film(url){
   app.innerHTML='<p class="muted">Đang tải chi tiết…</p>';
   try{
     const d=await api('/api/film?url='+encodeURIComponent(url));
     curFilm=d;
-    app.innerHTML=`<h2>${esc(d.title)}</h2>${d.otherTitle?`<p class="muted">${esc(d.otherTitle)}</p>`:''}
+    app.innerHTML=(browseState?'<div class="row"><button onclick="backToBrowse()">← Kết quả lọc</button></div>':'')+`<h2>${esc(d.title)}</h2>${d.otherTitle?`<p class="muted">${esc(d.otherTitle)}</p>`:''}
       ${d.poster?`<img referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(d.poster)}" style="max-width:220px;border-radius:10px" alt="">`:''}
       ${d.info?`<p class="muted">${esc(d.info)}</p>`:''}${d.description?`<p>${esc(d.description)}</p>`:''}
       <div id="stage"></div>
@@ -97,8 +170,12 @@ async function resolve(server){
   // CDN chặn IP máy chủ (KKPhim): manifest qua máy chủ lỗi thì tự chuyển
   // sang máy chủ nhúng nếu có, thay vì để trình phát kẹt 0:00.
   if(j.mode==='hls'&&j.manifestToken){
-    let ok=false;
-    try{const r=await fetch('/api/manifest?token='+encodeURIComponent(j.manifestToken));ok=r.ok;if(r.body&&r.body.cancel)r.body.cancel().catch(()=>{})}catch(e){}
+    const cdnBlocks=/kkphim|dexter/.test(curEp.url);
+    let ok=!cdnBlocks;
+    if(!cdnBlocks){
+      try{const ctl=new AbortController();const tm=setTimeout(()=>ctl.abort(),8000);
+        const r=await fetch('/api/manifest?token='+encodeURIComponent(j.manifestToken),{signal:ctl.signal});clearTimeout(tm);ok=r.ok;if(r.body&&r.body.cancel)r.body.cancel().catch(()=>{})}catch(e){ok=false}
+    }
     if(!ok){
       const emb=curServers.find(s=>s.type&&s.type.indexOf('embed')>=0&&triedServers.indexOf(s.type)<0);
       if(emb){stage.innerHTML='<p class="muted">Máy chủ phát chính bị nguồn chặn, đang chuyển sang trình phát nhúng…</p>';return resolve(emb.type)}
@@ -112,13 +189,17 @@ async function resolve(server){
   }else if(j.mode==='file'){
     inner=`<video id="player" controls autoplay playsinline src="${esc(j.url)}"></video>`;
   }else if(j.mode==='embed'){
-    inner=`<iframe id="player" ${j.embedSandbox?'sandbox="allow-scripts allow-presentation"':''} allow="autoplay; fullscreen; encrypted-media" allowfullscreen src="/player/embed?token=${j.embedToken}"></iframe>
-           <div class="row"><a href=\"${esc(safeUrl(j.epUrl||j.embedUrl))}\" target="_blank" rel="noopener"><button>Mở trang tập gốc ở tab mới</button></a></div>`;
+    if(j.embedMode==='direct'&&/^https:\/\//.test(j.embedUrl||'')){
+      inner=`<iframe id="player" sandbox="allow-scripts allow-same-origin allow-presentation" referrerpolicy="no-referrer" allow="autoplay; fullscreen; encrypted-media" allowfullscreen src="${esc(j.embedUrl)}"></iframe>`;
+    }else{
+      inner=`<iframe id="player" sandbox="allow-scripts allow-presentation" referrerpolicy="no-referrer" allow="autoplay; fullscreen; encrypted-media" allowfullscreen src="/player/embed?token=${j.embedToken}"></iframe>`;
+    }
+    inner+=`<div class="row"><span class="muted">Không phát được?</span><a href=\"${esc(safeUrl(j.epUrl||j.embedUrl))}\" target="_blank" rel="noopener"><button>Mở trang tập gốc ở tab mới</button></a></div>`;
   }else{
     inner=`<div class="row"><a href=\"${esc(safeUrl(j.url))}\" target="_blank" rel="noopener"><button>Mở trang tập ở tab mới</button></a></div>
            <p class="muted">Nguồn này chỉ có trình phát trên trang của nó.</p>`;
   }
-  const srv=curServers.length?`<div class="row"><span class="muted">Server:</span>${curServers.map(s=>`<button onclick="resolve(decodeURIComponent('${enc(s.type)}'))">${esc(s.label)}</button>`).join('')}</div>`:'';
+  const srv=curServers.length?`<div class="row"><span class="muted">Máy chủ phát:</span>${curServers.map(s=>{const on=s.type===curServer;const tried=!on&&triedServers.indexOf(s.type)>=0;return `<button ${on?'disabled aria-pressed="true" style="border-color:#fb923c;color:#fb923c"':''} onclick="resolve(decodeURIComponent('${enc(s.type)}'))">${esc(s.label)}${on?' (đang dùng)':tried?' (đã thử)':''}</button>`}).join('')}</div>`:'';
   stage.innerHTML=`<h2>${esc(curFilm?curFilm.title:'')} — ${esc(curEp.title)}</h2>${inner}${srv}`;
   saveHistory();
   stage.scrollIntoView({behavior:'smooth'});
@@ -153,10 +234,17 @@ window.addEventListener('message',e=>{
   try{
     const j=await api('/api/sites');
     const sel=document.getElementById('site');
-    for(const s of j.sites){const o=document.createElement('option');o.value=s.url;o.textContent=s.name+(s.resting?' (đang nghỉ)':'');sel.appendChild(o)}
+    sitesData=j.sites;for(const s of j.sites){const o=document.createElement('option');o.value=s.url;o.textContent=s.name+(s.resting?' (đang nghỉ)':'');sel.appendChild(o)}sel.onchange=syncFilters;syncFilters();
   }catch(e){}
   if(location.protocol==='http:')document.querySelector('header').insertAdjacentHTML('beforeend','<a href="https://oracle-us-exit.tail69e5d0.ts.net:8443" style="color:#fb923c;font-size:13px">Mở bản HTTPS để giữ lịch sử</a>');
-  home();
+  if(location.hash.indexOf('#browse?')===0){
+    const q=new URLSearchParams(location.hash.slice(8));
+    if(q.get('site'))document.getElementById('site').value=q.get('site');
+    syncFilters();
+    document.getElementById('f-kind').value=q.get('kind')||'';document.getElementById('f-genre').value=q.get('genre')||'';
+    document.getElementById('f-country').value=q.get('country')||'';document.getElementById('f-year').value=q.get('year')||'';
+    browse(1,false);
+  }else home();
 })();
 </script>
 </body>

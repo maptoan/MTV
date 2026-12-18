@@ -66,7 +66,11 @@ video,iframe{{width:100%;background:#000;border:0}}video{{max-height:70vh}}ifram
 
 fn film_card(f: &Film) -> String {
     let poster = f.poster.as_deref().filter(|p| p.starts_with("https://")).unwrap_or("");
-    let img = if poster.is_empty() { String::new() } else { format!("<img src=\"{}\" alt=\"\" referrerpolicy=\"no-referrer\">", esc(poster)) };
+    let img = if poster.is_empty() {
+        format!("<div class=\"poster noimg\"><span>{}</span></div>", esc(&f.title.chars().take(40).collect::<String>()))
+    } else {
+        format!("<div class=\"poster\"><img loading=\"lazy\" decoding=\"async\" src=\"{}\" alt=\"\" referrerpolicy=\"no-referrer\"></div>", esc(poster))
+    };
     format!(
         "<div class=\"card\"><a href=\"/lite/film?url={}\">{}<div class=\"t\">{}</div></a></div>",
         enc(&f.url),
@@ -93,7 +97,7 @@ pub async fn lite_home(State(app): State<App>) -> Html<String> {
                     .rows
                     .iter()
                     .filter(|r| !r.cards.is_empty())
-                    .map(|r| json!({ "id": r.id, "title": r.title, "cards": r.cards.iter().take(40).map(|c| json!({ "film": c.film, "chip": c.chip })).collect::<Vec<_>>() }))
+                    .map(|r| json!({ "id": r.id, "title": r.title, "more": r.more, "cards": r.cards.iter().take(40).map(|c| json!({ "film": c.film, "chip": c.chip })).collect::<Vec<_>>() }))
                     .collect();
                 let v = json!({ "rows": rows, "note": snap.note });
                 *app.home_cache.lock().unwrap() = Some((Instant::now(), v.clone()));
@@ -107,19 +111,23 @@ pub async fn lite_home(State(app): State<App>) -> Html<String> {
         for r in rows {
             body.push_str(&format!("<h2>{}</h2><div class=\"grid\">", esc(r.get("title").and_then(|t| t.as_str()).unwrap_or(""))));
             if let Some(cards) = r.get("cards").and_then(|c| c.as_array()) {
-                for c in cards.iter().take(12) {
+                for c in cards.iter().take(if r.get("more").and_then(|m| m.as_str()).is_some() { 12 } else { 24 }) {
                     if let Ok(f) = serde_json::from_value::<Film>(c.get("film").cloned().unwrap_or(Value::Null)) {
                         body.push_str(&film_card(&f));
                     }
                 }
             }
             body.push_str("</div>");
+            if let Some(more) = r.get("more").and_then(|m| m.as_str()) {
+                body.push_str(&format!("<p><a href=\"/lite/list?url={}\">Xem thêm →</a></p>", enc(more)));
+            }
         }
     }
     if body.is_empty() {
         body = "<p class=\"warn\">Chưa lấy được danh sách phim, thử tìm kiếm phía trên.</p>".into();
     }
-    page("Trang chủ", &body)
+    let form = filter_form(&browse::Params { site: "https://www.kkphim.com".into(), page: 1, ..Default::default() });
+    page("Trang chủ", &format!("{form}<p><a href=\"/lite/browse?site={}\">Phim mới cập nhật →</a></p>{body}", enc("https://www.kkphim.com")))
 }
 
 pub async fn lite_search(State(app): State<App>, Query(q): Query<Q>) -> Html<String> {
@@ -134,7 +142,7 @@ pub async fn lite_search(State(app): State<App>, Query(q): Query<Q>) -> Html<Str
     match cbtv::site::search_all(&query).await {
         Ok(mut page_data) => {
             super::filter_search(&mut page_data, &query);
-            let mut body = format!("<h1>Kết quả: {}</h1>", esc(&query));
+            let mut body = format!("<h1>Kết quả: {}</h1><p class=\"note\">Kết quả gộp mọi nguồn.</p>", esc(&query));
             let mut films: Vec<&Film> = page_data.films.iter().collect();
             for s in &page_data.sections {
                 films.extend(s.films.iter());
@@ -266,7 +274,7 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
         // máy chủ tải hộ; sandbox không allow-same-origin để mã nguồn không
         // chạm được phiên MTV.
         let vhost = cbtv::site::host_of(&video.url).unwrap_or_default();
-        let (isrc, sandbox) = if vhost.ends_with("streamfree.vip") {
+        let (isrc, sandbox) = if vhost == "streamfree.vip" || vhost.ends_with(".streamfree.vip") {
             (format!("/player/embed?token={}", app.issue(&video.url, &ep, "embed")), "allow-scripts allow-presentation")
         } else {
             (video.url.clone(), "allow-scripts allow-same-origin allow-presentation")
@@ -280,6 +288,127 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
         ));
     }
     page("Xem phim", &body)
+}
+
+
+fn select_html(name: &str, label: &str, opts: &[(String, String)], cur: &str) -> String {
+    if opts.is_empty() {
+        return format!("<label>{label} <select name=\"{name}\" disabled><option>Nguồn không hỗ trợ</option></select></label> ");
+    }
+    let mut h = format!("<label>{label} <select name=\"{name}\"><option value=\"\">Tất cả</option>");
+    for (slug, lab) in opts {
+        h.push_str(&format!("<option value=\"{}\"{}>{}</option>", esc(slug), if slug == cur { " selected" } else { "" }, esc(lab)));
+    }
+    h.push_str("</select></label> ");
+    h
+}
+
+pub fn filter_form(p: &browse::Params) -> String {
+    let sites: Vec<(String, String)> = LIVE_SITES.iter().map(|s| (s.to_string(), cbtv::site::display_name(&cbtv::site::host_of(s).unwrap_or_default()))).collect();
+    let years: Vec<(String, String)> = if browse::supports_year(&p.site) {
+        (1990..=browse::current_year()).rev().map(|y| (y.to_string(), y.to_string())).collect()
+    } else { Vec::new() };
+    format!(
+        "<form action=\"/lite/browse\" method=\"get\" style=\"margin:10px 0\">\
+<h2>Lọc phim</h2>{}{}{}{}{}\
+<input type=\"submit\" value=\"Lọc\"> <a href=\"/lite\">Xóa lọc</a></form>",
+        select_html("site", "Nguồn", &sites, &p.site),
+        select_html("kind", "Phân nhóm", &browse::kinds(&p.site), &p.kind),
+        select_html("genre", "Thể loại", &browse::genres(&p.site), &p.genre),
+        select_html("country", "Quốc gia", &browse::countries(&p.site), &p.country),
+        select_html("year", "Năm", &years, &p.year),
+    )
+}
+
+fn browse_qs(p: &browse::Params, page: i64, cursor: i64) -> String {
+    format!("/lite/browse?site={}&kind={}&genre={}&country={}&year={}&page={}&cursor={}",
+        enc(&p.site), enc(&p.kind), enc(&p.genre), enc(&p.country), enc(&p.year), page, cursor)
+}
+
+pub async fn lite_browse(State(app): State<App>, Query(q): Query<Q>) -> Html<String> {
+    let mut p = browse_params(&q);
+    // Đổi nguồn: bỏ tiêu chí không thuộc nguồn mới thay vì báo lỗi.
+    let mut dropped = Vec::new();
+    let keep = |v: &mut String, list: &[(String, String)], name: &'static str, dropped: &mut Vec<&'static str>| {
+        if !v.is_empty() && !list.iter().any(|(s, _)| s == v) { v.clear(); dropped.push(name); }
+    };
+    keep(&mut p.kind, &browse::kinds(&p.site), "phân nhóm", &mut dropped);
+    keep(&mut p.genre, &browse::genres(&p.site), "thể loại", &mut dropped);
+    keep(&mut p.country, &browse::countries(&p.site), "quốc gia", &mut dropped);
+    if !p.year.is_empty() && !browse::supports_year(&p.site) { p.year.clear(); dropped.push("năm"); }
+    let form = filter_form(&p);
+    match browse_page(&app, &p).await {
+        Ok(v) => {
+            let films: Vec<Film> = serde_json::from_value(v.get("films").cloned().unwrap_or(Value::Null)).unwrap_or_default();
+            let src_name = cbtv::site::display_name(&cbtv::site::host_of(&p.site).unwrap_or_default());
+            let mut body = format!("{form}<h1>Phim · {}</h1>", esc(&src_name));
+            if !dropped.is_empty() {
+                body.push_str(&format!("<p class=\"note\">Đã bỏ lọc {} vì nguồn này không hỗ trợ.</p>", dropped.join(", ")));
+            }
+            if let Some(note) = v.get("note").and_then(|n| n.as_str()).filter(|n| !n.is_empty()) {
+                body.push_str(&format!("<p class=\"note\">{}</p>", esc(note)));
+            }
+            if films.is_empty() {
+                body.push_str("<p class=\"warn\">Không có phim nào khớp bộ lọc này.</p>");
+                // Bỏ từng tiêu chí một chạm.
+                for (name, clear) in [("phân nhóm", 0), ("thể loại", 1), ("quốc gia", 2), ("năm", 3)] {
+                    let mut p2 = p.clone();
+                    let had = match clear { 0 => !p2.kind.is_empty(), 1 => !p2.genre.is_empty(), 2 => !p2.country.is_empty(), _ => !p2.year.is_empty() };
+                    if had {
+                        match clear { 0 => p2.kind.clear(), 1 => p2.genre.clear(), 2 => p2.country.clear(), _ => p2.year.clear() }
+                        body.push_str(&format!("<p><a href=\"{}\">Bỏ lọc {name}</a></p>", browse_qs(&p2, 1, 0)));
+                    }
+                }
+            }
+            body.push_str("<div class=\"grid\">");
+            for f in &films { body.push_str(&film_card(f)); }
+            body.push_str("</div>");
+            let has_next = v.get("hasNext").and_then(|x| x.as_bool()).unwrap_or(false);
+            let next_cursor = v.get("nextCursor").and_then(|x| x.as_i64()).unwrap_or(0);
+            body.push_str(&format!("<p class=\"note\">Trang {}</p><p>", p.page));
+            if p.page > 1 && p.cursor == 0 {
+                body.push_str(&format!("<a class=\"ep\" href=\"{}\">← Trang trước</a>", browse_qs(&p, p.page - 1, 0)));
+            }
+            if p.cursor > 0 {
+                body.push_str(&format!("<a class=\"ep\" href=\"{}\">Trang đầu</a>", browse_qs(&p, 1, 0)));
+            }
+            if has_next {
+                body.push_str(&format!("<a class=\"ep\" href=\"{}\">Trang sau →</a>", browse_qs(&p, p.page + 1, next_cursor)));
+            }
+            body.push_str("</p>");
+            page("Lọc phim", &body)
+        }
+        Err(e) => page("Lọc phim", &format!("{form}<p class=\"warn\">{}</p>", esc(&e.1))),
+    }
+}
+
+pub async fn lite_list(State(app): State<App>, Query(q): Query<Q>) -> Html<String> {
+    let url = match check_user_url(q.url.as_deref().unwrap_or("")) {
+        Ok(u) => u,
+        Err(e) => return err_page(&e.1),
+    };
+    let _p = match app.permit().await {
+        Ok(p) => p,
+        Err(e) => return err_page(&e.1),
+    };
+    match cbtv::site::list(&url).await {
+        Ok(page_data) => {
+            let mut films = page_data.films.clone();
+            for sec in &page_data.sections { films.extend(sec.films.iter().cloned()); }
+            let mut body = String::from("<h1>Danh sách phim</h1>");
+            if films.is_empty() {
+                body.push_str("<p class=\"warn\">Danh sách này đang trống.</p>");
+            }
+            body.push_str("<div class=\"grid\">");
+            for f in &films { body.push_str(&film_card(f)); }
+            body.push_str("</div>");
+            if let Some(next) = page_data.next_url.as_deref().filter(|n| check_user_url(n).is_ok()) {
+                body.push_str(&format!("<p><a class=\"ep\" href=\"/lite/list?url={}\">Trang sau →</a></p>", enc(next)));
+            }
+            page("Danh sách phim", &body)
+        }
+        Err(e) => err_page(&cbtv::util::friendly(&e)),
+    }
 }
 
 /// Trang chủ bản đầy đủ: Safari iOS cũ tự sang /lite, trừ khi đã chọn bản đầy đủ.
