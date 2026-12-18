@@ -331,10 +331,12 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
     // Không phát HLS gốc (Android/Chrome desktop): mặc định máy chủ nhúng trước,
     // HLS vẫn chọn tay được ở hàng đổi máy chủ. Safari giữ HLS trước, trừ VSMOV
     // và nguồn HTML có dự phòng KKPhim (streamfree proxied không đáng tin).
-    let has_backup = src.servers.iter().any(|s| s.kind.starts_with("kk-") || s.kind.starts_with("nc-"));
     let prefer_embed = want.is_empty() && (!can_hls || ep_host0.contains("vsmov"));
+    let embed_first = src.servers.iter().find(|s| s.kind == "embed")
+        .or_else(|| src.servers.iter().find(|s| s.kind.starts_with("kk-")))
+        .or_else(|| src.servers.iter().find(|s| s.kind.starts_with("nc-")));
     let server = src.servers.iter().find(|s| s.kind == want)
-        .or_else(|| if prefer_embed { super::default_server(&src.servers) } else { None })
+        .or_else(|| if prefer_embed { embed_first } else { super::default_server(&src.servers) })
         .or_else(|| src.servers.first()).cloned();
     body.push_str(&server_links(&ep, film.as_deref(), &src.servers, server.as_ref().map(|x| x.kind.as_str()).unwrap_or("")));
     let video = match cbtv::site::video_of_pref(&src, server.as_ref(), !can_hls).await {
