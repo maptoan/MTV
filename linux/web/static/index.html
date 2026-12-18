@@ -47,12 +47,13 @@
   .card{display:block;width:100%;text-align:left;cursor:pointer;background:var(--surface);border:1px solid var(--border);border-radius:12px;overflow:hidden;padding:0;color:var(--text)}
   @media(hover:hover){.card:hover{transform:translateY(-2px);border-color:var(--accent);box-shadow:0 8px 24px rgba(0,0,0,.45)}}
   .card{transition:transform .15s ease,border-color .15s ease}
-  .poster{position:relative;aspect-ratio:2/3;background:var(--surface2)}
+  .poster{display:block;position:relative;aspect-ratio:2/3;background:var(--surface2)}
+  .poster.noimg::after{content:'MTV';position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-weight:700;letter-spacing:2px}
   .poster img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center top;display:block}
   .poster .noimg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;color:var(--muted);padding:10px;font-size:13px}
   .badge{position:absolute;left:6px;bottom:6px;background:rgba(0,0,0,.78);color:#fff;font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px}
-  .card .t{padding:8px 9px 2px;font-size:13px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:36px}
-  .card .m{padding:0 9px 9px;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .card .t{display:block;padding:8px 9px 2px;font-size:13px;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:36px}
+  .card .m{display:block;padding:0 9px 9px;font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0;align-items:center}
   .rowhead{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
   .rowhead button{background:none;border:0;color:var(--accent);cursor:pointer;font-size:15px;font-weight:600;min-height:44px;padding:6px 2px}
@@ -63,6 +64,7 @@
   .skel .poster{background:var(--surface2)}
   .skel .line{height:12px;margin:10px 9px;background:var(--surface2);border-radius:6px}
   .skel .line.short{width:55%}
+  @media(prefers-reduced-motion:reduce){.card{transition:none}}
   @media(prefers-reduced-motion:no-preference){.skel .poster,.skel .line{animation:pulse 1.2s ease-in-out infinite alternate}@keyframes pulse{from{opacity:.55}to{opacity:1}}}
   #player{width:100%;aspect-ratio:16/9;background:#000;border:0;border-radius:14px}
   .histList{display:flex;flex-direction:column;gap:10px;margin:12px 0}
@@ -154,10 +156,10 @@ document.addEventListener('click',e=>{if(!e.target.closest('.menuWrap'))closeMen
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){if(!document.getElementById('menu').hidden){closeMenu();document.getElementById('menuBtn').focus()}else if(!document.getElementById('filterPanel').hidden)togglePanel(false)}});
 function chipLabel(field,val){if(field==='site')return 'Nguồn: '+sourceName(val);const sel=document.getElementById({kind:'f-kind',genre:'f-genre',country:'f-country',year:'f-year'}[field]);const name={kind:'Phân nhóm',genre:'Thể loại',country:'Quốc gia',year:'Năm'}[field];let lab=val;if(sel){const o=[...sel.options].find(x=>x.value===val);if(o)lab=o.textContent}return name+': '+lab}
 function renderChips(){const box=document.getElementById('chips');if(!appliedFilters){box.innerHTML='';return}const items=[];for(const f of['site','kind','genre','country','year']){if(appliedFilters[f])items.push('<span class="chip">'+esc(chipLabel(f,appliedFilters[f]))+'<button aria-label="Bỏ lọc '+esc(chipLabel(f,appliedFilters[f]))+'" onclick="removeChip(\''+f+'\')">×</button></span>')}if(items.length>1)items.push('<span class="chip"><button aria-label="Xóa hết lọc" onclick="clearFilters()" style="padding:4px 8px">Xóa hết</button></span>');box.innerHTML=items.join('')}
-function removeChip(field){if(field==='site'){document.getElementById('site').value='';syncFilters();if(browseState){browseState=null;appliedFilters=null;renderChips();home()}else search();return}const id={kind:'f-kind',genre:'f-genre',country:'f-country',year:'f-year'}[field];document.getElementById(id).value='';browse(1,false)}
+function removeChip(field){if(field==='site'){document.getElementById('site').value='';syncFilters();if(browseState){browseState=null;appliedFilters=null;renderChips();home()}else if(document.getElementById('q').value.trim())search();else{appliedFilters=null;renderChips();home()}return}const id={kind:'f-kind',genre:'f-genre',country:'f-country',year:'f-year'}[field];document.getElementById(id).value='';browse(1,false)}
 async function api(path){const r=await fetch(path);if(r.status===401){location.href='/login?next='+encodeURIComponent(location.pathname);throw new Error('Cần đăng nhập')}const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Lỗi '+r.status));return j}
 function badgeParts(b){if(!b)return[null,null];const parts=String(b).split('•').map(x=>x.trim()).filter(Boolean);return[parts[0]||null,parts.slice(1).join(' · ')||null]}
-function filmCard(f,chip,idx){const[badge,meta]=badgeParts(f.badge);const metas=[meta,f.imdb?'IMDb '+Number(f.imdb.score).toFixed(1):null].filter(Boolean).join(' · ');return `<button type="button" class="card" onclick="film(decodeURIComponent('${enc(f.url)}'))" aria-label="${esc(f.title)}${badge?' — '+esc(badge):''}"><span class="poster">${f.poster?`<img loading="${idx!=null&&idx<12?'eager':'lazy'}" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(f.poster)}" alt="">`:`<span class="noimg">${esc(f.title)}</span>`}${badge?`<span class="badge">${esc(badge)}</span>`:''}</span><span class="t">${esc(f.title)}</span>${metas?`<span class="m">${esc(metas)}</span>`:''}</button>`}
+function filmCard(f,chip,idx){const[badge,meta]=badgeParts(f.badge);const metas=[meta,f.imdb?'IMDb '+Number(f.imdb.score).toFixed(1):null].filter(Boolean).join(' · ');return `<button type="button" class="card" onclick="film(decodeURIComponent('${enc(f.url)}'))" aria-label="${esc(f.title)}${badge?' — '+esc(badge):''}"><span class="poster">${f.poster?`<img loading="${idx!=null&&idx<12?'eager':'lazy'}" decoding="async" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('noimg');this.remove()" src="${esc(f.poster)}" alt="">`:`<span class="noimg">${esc(f.title)}</span>`}${badge?`<span class="badge">${esc(badge)}</span>`:''}</span><span class="t">${esc(f.title)}</span>${metas?`<span class="m">${esc(metas)}</span>`:''}</button>`}
 function fail(e){done(`<div class="box" role="alert"><p class="err">${esc(e.message||e)}</p><div class="row"><button class="btn primary" onclick="retryLast()">Thử lại</button><button class="btn" onclick="home()">Về trang chủ</button></div></div>`)}
 function retryLast(){if(retryFn)retryFn();else home()}
 let homeRows=[];
@@ -248,7 +250,7 @@ async function browse(page,append){
       h+=`<p class="muted">Trang ${j.page} · đã hiện ${films.length} phim</p>`;
       if(j.hasNext)h+=`<div class="row"><button class="btn" id="moreBtn" onclick="browse(${j.nextPage},true)">Xem thêm</button></div>`;
     }
-    done(h);
+    done(h);if(append){const mb=document.getElementById('moreBtn');if(mb)mb.focus()}
   }catch(e){fail(e)}finally{browseBusy=false;const ab2=document.getElementById('applyBtn');if(ab2)ab2.disabled=false}
 }
 function backToBrowse(){

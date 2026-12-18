@@ -70,7 +70,7 @@ fn film_card(f: &Film) -> String {
     let img = if poster.is_empty() {
         format!("<div class=\"poster noimg\"><span>{}</span>{}</div>", esc(&f.title.chars().take(40).collect::<String>()), badge_html)
     } else {
-        format!("<div class=\"poster\"><img loading=\"lazy\" decoding=\"async\" src=\"{}\" alt=\"\" referrerpolicy=\"no-referrer\">{}</div>", esc(poster), badge_html)
+        format!("<div class=\"poster\"><img loading=\"lazy\" decoding=\"async\" src=\"{}\" alt=\"\" referrerpolicy=\"no-referrer\" onerror=\"this.style.display='none'\">{}</div>", esc(poster), badge_html)
     };
     let mut meta_parts: Vec<String> = Vec::new();
     if let Some(m) = meta { meta_parts.push(m); }
