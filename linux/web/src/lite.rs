@@ -51,7 +51,7 @@ fn page(title: &str, body: &str) -> Html<String> {
 <link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">\
 <title>{} - MTV</title><style>\
 *{{-webkit-box-sizing:border-box;box-sizing:border-box}}\
-body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#0b0b0f;color:#f5f2ec;margin:0;padding:0 10px;padding-left:calc(10px + env(safe-area-inset-left));padding-right:calc(10px + env(safe-area-inset-right));padding-bottom:calc(16px + env(safe-area-inset-bottom));line-height:1.45}}a{{color:#fb923c;text-decoration:none}}a:focus,input:focus,select:focus,summary:focus{{outline:2px solid #fb923c;outline-offset:2px}}h1{{font-size:22px;margin:14px 0 8px}}h2{{font-size:18px;margin:20px 0 8px}}.top{{position:-webkit-sticky;position:sticky;top:0;background:#0b0b0f;border-bottom:1px solid #262633;padding:6px 0;z-index:5}}.top .logo{{display:inline-block;vertical-align:middle;width:30px;height:30px}}.top .logo svg{{width:30px;height:30px;display:block}}.top a{{display:inline-block;min-height:44px;line-height:44px;padding:0 8px;vertical-align:middle;font-size:15px}}.top .brand{{color:#f5f2ec;font-weight:700;font-size:18px;padding-left:4px}}.grid{{overflow:hidden;font-size:0;max-width:1320px;margin:0 auto}}.card{{display:inline-block;vertical-align:top;width:31.33%;margin:1%;background:#15151c;border:1px solid #262633;border-radius:12px;overflow:hidden;font-size:13px}}.card a{{display:block;color:#f5f2ec}}.poster{{position:relative;padding-top:150%;background:#1c1c26}}.poster img{{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;object-position:center top;display:block}}.poster.noimg span{{position:absolute;top:42%;left:0;right:0;text-align:center;color:#a8a29e;padding:0 6px;font-size:13px}}.badge{{position:absolute;left:6px;bottom:6px;background:rgba(0,0,0,.78);color:#fff;font-size:12px;font-weight:600;padding:2px 7px;border-radius:999px}}.card .t{{padding:7px 8px 2px;font-size:13px;line-height:17px;height:36px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}}.card .m{{padding:0 8px 8px;font-size:12px;color:#a8a29e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}@media(min-width:600px){{.card{{width:23%}}}}@media(min-width:900px){{.card{{width:18%}}}}@media(min-width:1200px){{.card{{width:14.66%}}}}select{{font-size:16px;min-height:44px;padding:8px;border-radius:10px;border:1px solid #78716c;background:#1c1c26;color:#f5f2ec;max-width:100%;margin:2px 0}}label{{display:inline-block;margin:2px 8px 2px 0;color:#a8a29e;font-size:14px}}input[type=text]{{width:68%;min-height:44px;padding:9px 11px;font-size:16px;border-radius:10px;border:1px solid #78716c;background:#1c1c26;color:#f5f2ec}}input[type=submit]{{min-height:44px;padding:9px 16px;font-size:16px;font-weight:600;border-radius:10px;border:0;background:#c2410c;color:#fff;-webkit-appearance:none}}summary{{min-height:44px;line-height:44px;cursor:pointer;color:#fb923c;font-weight:600;font-size:16px}}.ep{{display:inline-block;margin:4px;padding:10px 14px;min-height:44px;background:#1c1c26;border:1px solid #78716c;border-radius:10px;color:#f5f2ec}}.ep.on{{background:#c2410c;border-color:#c2410c;color:#fff;font-weight:700}}video,iframe{{width:100%;background:#000;border:0;border-radius:12px}}video{{max-height:70vh}}iframe{{height:60vh}}.note{{color:#a8a29e;font-size:13px}}.warn{{color:#fb923c;font-size:15px}}.box{{background:#15151c;border:1px solid #262633;border-radius:12px;padding:14px;margin:12px 0}}.foot{{border-top:1px solid #262633;margin-top:28px;padding:14px 0;color:#a8a29e;font-size:13px}}.foot a{{display:inline-block;min-height:44px;line-height:44px;padding-right:14px}}</style></head><body>\
+body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#0b0b0f;color:#f5f2ec;margin:0;padding:0 10px;padding-left:calc(10px + env(safe-area-inset-left));padding-right:calc(10px + env(safe-area-inset-right));padding-bottom:calc(16px + env(safe-area-inset-bottom));line-height:1.45}}a{{color:#fb923c;text-decoration:none}}a:focus,input:focus,select:focus,summary:focus{{outline:2px solid #fb923c;outline-offset:2px}}h1{{font-size:22px;margin:14px 0 8px}}h2{{font-size:18px;margin:20px 0 8px}}.top{{position:-webkit-sticky;position:sticky;top:0;background:#0b0b0f;border-bottom:1px solid #262633;padding:6px 0;z-index:5}}.top .logo{{display:inline-block;vertical-align:middle;width:30px;height:30px}}.top .logo svg{{width:30px;height:30px;display:block}}.top a{{display:inline-block;min-height:44px;line-height:44px;padding:0 8px;vertical-align:middle;font-size:15px}}.top .brand{{color:#f5f2ec;font-weight:700;font-size:18px;padding-left:4px}}.grid{{overflow:hidden;font-size:0;max-width:1320px;margin:0 auto}}.card{{display:inline-block;vertical-align:top;width:31.33%;margin:1%;background:#15151c;border:1px solid #262633;border-radius:12px;overflow:hidden;font-size:13px}}.card a{{display:block;color:#f5f2ec}}.poster{{position:relative;padding-top:150%;background:#1c1c26;overflow:hidden}}.ph{{position:absolute;top:40%;left:0;right:0;text-align:center;color:#a8a29e;padding:0 6px;font-size:13px;line-height:17px}}.bg{{position:absolute;top:0;left:0;width:100%;height:100%;background-repeat:no-repeat;background-size:cover;background-position:center top}}.detailPoster{{position:relative;width:150px;height:225px;max-width:60%;background:#1c1c26;border:1px solid #262633;border-radius:12px;overflow:hidden;margin:10px 0}}.badge{{position:absolute;left:6px;bottom:6px;background:rgba(0,0,0,.78);color:#fff;font-size:12px;font-weight:600;padding:2px 7px;border-radius:999px}}.card .t{{padding:7px 8px 2px;font-size:13px;line-height:17px;height:43px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-wrap:break-word}}.card .m{{padding:0 8px 8px;font-size:12px;line-height:16px;min-height:24px;color:#a8a29e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}@media(min-width:600px){{.card{{width:23%}}}}@media(min-width:900px){{.card{{width:18%}}}}@media(min-width:1200px){{.card{{width:14.66%}}}}select{{font-size:16px;min-height:44px;padding:8px;border-radius:10px;border:1px solid #78716c;background:#1c1c26;color:#f5f2ec;max-width:100%;margin:2px 0}}label{{display:inline-block;margin:2px 8px 2px 0;color:#a8a29e;font-size:14px}}input[type=text]{{width:68%;min-height:44px;padding:9px 11px;font-size:16px;border-radius:10px;border:1px solid #78716c;background:#1c1c26;color:#f5f2ec}}input[type=submit]{{min-height:44px;padding:9px 16px;font-size:16px;font-weight:600;border-radius:10px;border:0;background:#c2410c;color:#fff;-webkit-appearance:none}}summary{{min-height:44px;line-height:44px;cursor:pointer;color:#fb923c;font-weight:600;font-size:16px}}.ep{{display:inline-block;margin:4px;padding:10px 14px;min-height:44px;background:#1c1c26;border:1px solid #78716c;border-radius:10px;color:#f5f2ec}}.ep.on{{background:#c2410c;border-color:#c2410c;color:#fff;font-weight:700}}video,iframe{{width:100%;background:#000;border:0;border-radius:12px}}video{{max-height:70vh}}iframe{{height:60vh}}.note{{color:#a8a29e;font-size:13px}}.warn{{color:#fb923c;font-size:15px}}.box{{background:#15151c;border:1px solid #262633;border-radius:12px;padding:14px;margin:12px 0}}.foot{{border-top:1px solid #262633;margin-top:28px;padding:14px 0;color:#a8a29e;font-size:13px}}.foot a{{display:inline-block;min-height:44px;line-height:44px;padding-right:14px}}</style></head><body>\
 <div class=\"top\"><a href=\"/lite\" aria-label=\"MTV trang chủ bản nhẹ\"><span class=\"logo\">{}</span><span class=\"brand\">MTV</span></a><a href=\"/?full=1\">Bản đầy đủ</a><a href=\"/logout\">Đăng xuất</a></div>\
 <form action=\"/lite/search\" method=\"get\" style=\"margin:12px 0\" role=\"search\">\
 <input type=\"text\" name=\"q\" placeholder=\"Tìm phim...\" aria-label=\"Tìm phim\"> <input type=\"submit\" value=\"Tìm\"></form>\
@@ -63,19 +63,32 @@ body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#0b0b0f;co
     ))
 }
 
+/// Poster không dùng <img>: CSP /lite script-src 'none' chặn onerror nên ảnh
+/// hỏng hiện biểu tượng vỡ góc khung. background-image tải lỗi thì trong suốt,
+/// lộ chữ dự phòng .ph phía dưới — khung sạch, không cần JS. Chỉ nhận URL
+/// https không chứa ký tự phá chuỗi CSS url('...').
+fn poster_bg(poster: Option<&str>) -> String {
+    match poster.filter(|p| p.starts_with("https://") && !p.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'()\\<>".contains(c))) {
+        Some(p) => format!("<div class=\"bg\" style=\"background-image:url('{}')\"></div>", esc(p)),
+        None => String::new(),
+    }
+}
+
 fn film_card(f: &Film) -> String {
-    let poster = f.poster.as_deref().filter(|p| p.starts_with("https://")).unwrap_or("");
     let (badge, meta) = theme::badge_parts(f.badge.as_deref());
     let badge_html = badge.as_deref().map(|b| format!("<span class=\"badge\">{}</span>", esc(b))).unwrap_or_default();
-    let img = if poster.is_empty() {
-        format!("<div class=\"poster noimg\"><span>{}</span>{}</div>", esc(&f.title.chars().take(40).collect::<String>()), badge_html)
-    } else {
-        format!("<div class=\"poster\"><img loading=\"lazy\" decoding=\"async\" src=\"{}\" alt=\"\" referrerpolicy=\"no-referrer\" onerror=\"this.style.display='none'\">{}</div>", esc(poster), badge_html)
-    };
+    let img = format!(
+        "<div class=\"poster\"><span class=\"ph\">{}</span>{}{}</div>",
+        esc(&f.title.chars().take(40).collect::<String>()),
+        poster_bg(f.poster.as_deref()),
+        badge_html
+    );
     let mut meta_parts: Vec<String> = Vec::new();
     if let Some(m) = meta { meta_parts.push(m); }
     if let Some(im) = &f.imdb { meta_parts.push(im.label()); }
-    let meta_html = if meta_parts.is_empty() { String::new() } else { format!("<div class=\"m\">{}</div>", esc(&meta_parts.join(" · "))) };
+    // Luôn render .m (min-height 24px) để thẻ cùng hàng thẳng meta kể cả khi trống.
+    // .t height 43px = padding 7+2 + 2 dòng x 17px (border-box), tên 2 dòng không đè meta.
+    let meta_html = format!("<div class=\"m\">{}</div>", esc(&meta_parts.join(" · ")));
     format!(
         "<div class=\"card\"><a href=\"/lite/film?url={}\">{}<div class=\"t\">{}</div>{}</a></div>",
         enc(&f.url), img, esc(&f.title), meta_html
@@ -194,8 +207,13 @@ pub async fn lite_film(State(app): State<App>, Query(q): Query<Q>) -> Response {
             if let Some(o) = &d.other_title {
                 body.push_str(&format!("<p class=\"note\">{}</p>", esc(o)));
             }
-            if let Some(p) = d.poster.as_deref().filter(|p| p.starts_with("https://")) {
-                body.push_str(&format!("<img class=\"detailPoster\" src=\"{}\" alt=\"Poster {}\" referrerpolicy=\"no-referrer\">", esc(p), esc(&d.title)));
+            if d.poster.as_deref().is_some_and(|p| p.starts_with("https://")) {
+                body.push_str(&format!(
+                    "<div class=\"detailPoster\" role=\"img\" aria-label=\"Poster {}\"><span class=\"ph\">{}</span>{}</div>",
+                    esc(&d.title),
+                    esc(&d.title.chars().take(40).collect::<String>()),
+                    poster_bg(d.poster.as_deref())
+                ));
             }
             let mut labels = vec![theme::source_name(&cbtv::site::host_of(&url).unwrap_or_default())];
             if let Some(info) = &d.info {
@@ -568,6 +586,28 @@ mod lite_tests {
         let c = film_card(&f);
         assert!(c.contains("class=\"badge\">Tập 3<"), "{c}");
         assert!(c.contains("2024 · Hành động"), "{c}");
+    }
+
+    #[test]
+    fn lite_card_poster_fallback_no_broken_icon_no_overlap() {
+        // Poster qua background-image + chữ dự phòng: tải lỗi không icon vỡ,
+        // không <img>/onerror (CSP script-src 'none' chặn JS ở /lite).
+        let p = page("x", "y").0;
+        assert!(p.contains("height:43px"), "tên 2 dòng: 7+2x17+2=43px border-box");
+        assert!(p.contains("min-height:24px"), "meta luôn giữ 1 dòng");
+        assert!(p.contains("background-size:cover"));
+        let f = Film::new("https://www.kkphim.com/phim/x", "Tên phim rất dài hai dòng", Some("https://img.example/x.jpg?a=1&b=2".into()), None);
+        let c = film_card(&f);
+        assert!(!c.contains("<img") && !c.contains("onerror"), "{c}");
+        assert!(c.contains("class=\"ph\">Tên phim"), "{c}");
+        assert!(c.contains("background-image:url('https://img.example/x.jpg?a=1&amp;b=2')"), "{c}");
+        assert!(c.contains("<div class=\"m\"></div>"), "meta trống vẫn render giữ hàng: {c}");
+        // URL phá chuỗi CSS / không https: bỏ nền, chỉ còn chữ dự phòng.
+        for bad in ["https://img.example/x');evil.jpg", "https://img.example/x y.jpg", "http://img.example/x.jpg"] {
+            let c = film_card(&Film::new("https://www.kkphim.com/phim/x", "Phim X", Some(bad.into()), None));
+            assert!(!c.contains("background-image"), "{bad}: {c}");
+            assert!(c.contains("class=\"ph\">Phim X<"), "{c}");
+        }
     }
 
     #[test]
