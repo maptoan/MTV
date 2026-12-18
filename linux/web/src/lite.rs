@@ -38,44 +38,47 @@ pub fn native_hls(ua: &str) -> bool {
         && !ua.contains("Android")
 }
 
+/// CSS /lite theme A′: giá trị tĩnh (không var), nền đặc, iOS 12 an toàn:
+/// -webkit-sticky, line-clamp -webkit-box, input/select 16px chống zoom,
+/// chạm ≥44px, safe-area. CẤM aspect-ratio/focus-visible/inset/clamp/:is/:where
+/// (test lite_css_ios12_safe grep kiểm chứng).
 fn page(title: &str, body: &str) -> Html<String> {
     Html(format!(
         "<!DOCTYPE html><html lang=\"vi\"><head><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\
 <meta name=\"robots\" content=\"noindex,nofollow,noarchive\">\
+<meta name=\"theme-color\" content=\"#0b0b0f\">\
+<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">\
 <title>{} - MTV</title><style>\
-body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#111;color:#eee;margin:0;padding:10px}}\
-a{{color:#ffb26b;text-decoration:none}}h1{{font-size:20px}}h2{{font-size:16px;margin:18px 0 8px}}\
-.grid{{overflow:hidden;font-size:0;max-width:1280px;margin:0 auto}}.card{{display:inline-block;vertical-align:top;width:31.33%;margin:1%;background:#1d1d1d;border-radius:8px;overflow:hidden;font-size:13px}}\
-.poster{{position:relative;padding-top:150%;background:#222}}.poster img{{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;object-position:center top;display:block}}.poster.noimg span{{position:absolute;top:45%;left:0;right:0;text-align:center;color:#888;padding:0 6px;font-size:13px}}\
-.card .t{{padding:6px;font-size:13px;height:32px;line-height:16px;overflow:hidden}}@media(min-width:600px){{.card{{width:23%}}}}@media(min-width:900px){{.card{{width:18%}}}}@media(min-width:1200px){{.card{{width:14.66%}}}}select{{font-size:16px;padding:8px;border-radius:6px;border:1px solid #444;background:#222;color:#eee;max-width:46%;margin:2px}}\
-input[type=text]{{width:70%;padding:9px;font-size:16px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}}\
-input[type=submit]{{padding:9px 14px;font-size:16px;border-radius:6px;border:0;background:#ea580c;color:#fff}}\
-.ep{{display:inline-block;margin:4px;padding:8px 12px;background:#262626;border-radius:6px}}\
-video,iframe{{width:100%;background:#000;border:0}}video{{max-height:70vh}}iframe{{height:60vh}}\
-.note{{color:#bbb;font-size:13px}}.warn{{color:#ffb26b;font-size:14px}}\
-.top a{{margin-right:14px;font-size:14px}}</style></head><body>\
-<div class=\"top\"><a href=\"/lite\"><b>MTV nhẹ</b></a><a href=\"/?full=1\">Bản đầy đủ</a><a href=\"/logout\">Đăng xuất</a></div>\
-<form action=\"/lite/search\" method=\"get\" style=\"margin:12px 0\">\
-<input type=\"text\" name=\"q\" placeholder=\"Tìm phim...\"> <input type=\"submit\" value=\"Tìm\"></form>\
-{}</body></html>",
+*{{-webkit-box-sizing:border-box;box-sizing:border-box}}\
+body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#0b0b0f;color:#f5f2ec;margin:0;padding:0 10px;padding-left:calc(10px + env(safe-area-inset-left));padding-right:calc(10px + env(safe-area-inset-right));padding-bottom:calc(16px + env(safe-area-inset-bottom));line-height:1.45}}a{{color:#fb923c;text-decoration:none}}a:focus,input:focus,select:focus,summary:focus{{outline:2px solid #fb923c;outline-offset:2px}}h1{{font-size:22px;margin:14px 0 8px}}h2{{font-size:18px;margin:20px 0 8px}}.top{{position:-webkit-sticky;position:sticky;top:0;background:#0b0b0f;border-bottom:1px solid #262633;padding:6px 0;z-index:5}}.top .logo{{display:inline-block;vertical-align:middle;width:30px;height:30px}}.top .logo svg{{width:30px;height:30px;display:block}}.top a{{display:inline-block;min-height:44px;line-height:44px;padding:0 8px;vertical-align:middle;font-size:15px}}.top .brand{{color:#f5f2ec;font-weight:700;font-size:18px;padding-left:4px}}.grid{{overflow:hidden;font-size:0;max-width:1320px;margin:0 auto}}.card{{display:inline-block;vertical-align:top;width:31.33%;margin:1%;background:#15151c;border:1px solid #262633;border-radius:12px;overflow:hidden;font-size:13px}}.card a{{display:block;color:#f5f2ec}}.poster{{position:relative;padding-top:150%;background:#1c1c26}}.poster img{{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;object-position:center top;display:block}}.poster.noimg span{{position:absolute;top:42%;left:0;right:0;text-align:center;color:#a8a29e;padding:0 6px;font-size:13px}}.badge{{position:absolute;left:6px;bottom:6px;background:rgba(0,0,0,.78);color:#fff;font-size:12px;font-weight:600;padding:2px 7px;border-radius:999px}}.card .t{{padding:7px 8px 2px;font-size:13px;line-height:17px;height:36px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}}.card .m{{padding:0 8px 8px;font-size:12px;color:#a8a29e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}@media(min-width:600px){{.card{{width:23%}}}}@media(min-width:900px){{.card{{width:18%}}}}@media(min-width:1200px){{.card{{width:14.66%}}}}select{{font-size:16px;min-height:44px;padding:8px;border-radius:10px;border:1px solid #78716c;background:#1c1c26;color:#f5f2ec;max-width:100%;margin:2px 0}}label{{display:inline-block;margin:2px 8px 2px 0;color:#a8a29e;font-size:14px}}input[type=text]{{width:68%;min-height:44px;padding:9px 11px;font-size:16px;border-radius:10px;border:1px solid #78716c;background:#1c1c26;color:#f5f2ec}}input[type=submit]{{min-height:44px;padding:9px 16px;font-size:16px;font-weight:600;border-radius:10px;border:0;background:#c2410c;color:#fff;-webkit-appearance:none}}summary{{min-height:44px;line-height:44px;cursor:pointer;color:#fb923c;font-weight:600;font-size:16px}}.ep{{display:inline-block;margin:4px;padding:10px 14px;min-height:44px;background:#1c1c26;border:1px solid #78716c;border-radius:10px;color:#f5f2ec}}.ep.on{{background:#c2410c;border-color:#c2410c;color:#fff;font-weight:700}}video,iframe{{width:100%;background:#000;border:0;border-radius:12px}}video{{max-height:70vh}}iframe{{height:60vh}}.note{{color:#a8a29e;font-size:13px}}.warn{{color:#fb923c;font-size:15px}}.box{{background:#15151c;border:1px solid #262633;border-radius:12px;padding:14px;margin:12px 0}}.foot{{border-top:1px solid #262633;margin-top:28px;padding:14px 0;color:#a8a29e;font-size:13px}}.foot a{{display:inline-block;min-height:44px;line-height:44px;padding-right:14px}}</style></head><body>\
+<div class=\"top\"><a href=\"/lite\" aria-label=\"MTV trang chủ bản nhẹ\"><span class=\"logo\">{}</span><span class=\"brand\">MTV</span></a><a href=\"/?full=1\">Bản đầy đủ</a><a href=\"/logout\">Đăng xuất</a></div>\
+<form action=\"/lite/search\" method=\"get\" style=\"margin:12px 0\" role=\"search\">\
+<input type=\"text\" name=\"q\" placeholder=\"Tìm phim...\" aria-label=\"Tìm phim\"> <input type=\"submit\" value=\"Tìm\"></form>\
+{}\
+<div class=\"foot\"><a href=\"/lite\">Trang chủ bản nhẹ</a><a href=\"/?full=1\">Bản đầy đủ cho máy mới</a></div></body></html>",
         esc(title),
+        theme::LOGO_SVG,
         body
     ))
 }
 
 fn film_card(f: &Film) -> String {
     let poster = f.poster.as_deref().filter(|p| p.starts_with("https://")).unwrap_or("");
+    let (badge, meta) = theme::badge_parts(f.badge.as_deref());
+    let badge_html = badge.as_deref().map(|b| format!("<span class=\"badge\">{}</span>", esc(b))).unwrap_or_default();
     let img = if poster.is_empty() {
-        format!("<div class=\"poster noimg\"><span>{}</span></div>", esc(&f.title.chars().take(40).collect::<String>()))
+        format!("<div class=\"poster noimg\"><span>{}</span>{}</div>", esc(&f.title.chars().take(40).collect::<String>()), badge_html)
     } else {
-        format!("<div class=\"poster\"><img loading=\"lazy\" decoding=\"async\" src=\"{}\" alt=\"\" referrerpolicy=\"no-referrer\"></div>", esc(poster))
+        format!("<div class=\"poster\"><img loading=\"lazy\" decoding=\"async\" src=\"{}\" alt=\"\" referrerpolicy=\"no-referrer\">{}</div>", esc(poster), badge_html)
     };
+    let mut meta_parts: Vec<String> = Vec::new();
+    if let Some(m) = meta { meta_parts.push(m); }
+    if let Some(im) = &f.imdb { meta_parts.push(im.label()); }
+    let meta_html = if meta_parts.is_empty() { String::new() } else { format!("<div class=\"m\">{}</div>", esc(&meta_parts.join(" · "))) };
     format!(
-        "<div class=\"card\"><a href=\"/lite/film?url={}\">{}<div class=\"t\">{}</div></a></div>",
-        enc(&f.url),
-        img,
-        esc(&f.title)
+        "<div class=\"card\"><a href=\"/lite/film?url={}\">{}<div class=\"t\">{}</div>{}</a></div>",
+        enc(&f.url), img, esc(&f.title), meta_html
     )
 }
 
@@ -84,7 +87,7 @@ fn err_page(msg: &str) -> Response {
 }
 
 fn err_status(code: StatusCode, msg: &str) -> Response {
-    (code, page("Lỗi", &format!("<p class=\"warn\">{}</p><p><a href=\"/lite\">Về trang chủ</a></p>", esc(msg)))).into_response()
+    (code, page("Lỗi", &format!("<div class=\"box\" role=\"alert\"><p class=\"warn\">{}</p><p><a class=\"ep\" href=\"/lite\">Về trang chủ</a></p></div>", esc(msg)))).into_response()
 }
 
 pub async fn lite_home(State(app): State<App>) -> Response {
@@ -130,7 +133,7 @@ pub async fn lite_home(State(app): State<App>) -> Response {
     if body.is_empty() {
         body = "<p class=\"warn\">Chưa lấy được danh sách phim, thử tìm kiếm phía trên.</p>".into();
     }
-    let form = filter_form(&browse::Params { site: "https://www.kkphim.com".into(), page: 1, ..Default::default() });
+    let form = filter_form(&browse::Params { site: "https://www.kkphim.com".into(), page: 1, ..Default::default() }, false);
     page("Trang chủ", &format!("{form}<p><a href=\"/lite/browse?site={}\">Phim mới cập nhật →</a></p>{body}", enc("https://www.kkphim.com"))).into_response()
 }
 
@@ -148,11 +151,12 @@ pub async fn lite_search(State(app): State<App>, Query(q): Query<Q>) -> Response
             super::filter_search(&mut page_data, &query);
             let mut body = format!("<h1>Kết quả: {}</h1>", esc(&query));
             if !page_data.skipped_hosts.is_empty() {
-                body.push_str(&format!("<p class=\"note\">Nguồn đang nghỉ, đã bỏ qua: {}</p>", esc(&page_data.skipped_hosts.join(", "))));
+                let skipped: Vec<String> = page_data.skipped_hosts.iter().map(|h| theme::source_name(h)).collect();
+                body.push_str(&format!("<p class=\"note\">Nguồn đang nghỉ, đã bỏ qua: {}</p>", esc(&skipped.join(", "))));
             }
             let total: usize = page_data.films.len() + page_data.sections.iter().map(|s| s.films.len()).sum::<usize>();
             if total == 0 {
-                body.push_str("<p class=\"warn\">Không tìm thấy phim nào.</p>");
+                body.push_str("<div class=\"box\"><p class=\"warn\">Không tìm thấy phim nào khớp từ khóa.</p><p class=\"note\">Thử bỏ dấu, rút ngắn từ khóa, hoặc tìm theo tên tiếng Anh.</p></div>");
             }
             if !page_data.films.is_empty() {
                 body.push_str("<div class=\"grid\">");
@@ -162,7 +166,8 @@ pub async fn lite_search(State(app): State<App>, Query(q): Query<Q>) -> Response
                 body.push_str("</div>");
             }
             for s in &page_data.sections {
-                body.push_str(&format!("<h2>{}</h2><div class=\"grid\">", esc(&s.title)));
+                let head = match s.title.split_once(" — ") { Some((host, rest)) => format!("{} — {}", theme::source_name(host), rest), None => theme::source_name(&s.title) };
+                body.push_str(&format!("<h2>{}</h2><div class=\"grid\">", esc(&head)));
                 for f in &s.films {
                     body.push_str(&film_card(f));
                 }
@@ -356,15 +361,16 @@ fn select_html(name: &str, label: &str, opts: &[(String, String)], cur: &str) ->
     h
 }
 
-pub fn filter_form(p: &browse::Params) -> String {
-    let sites: Vec<(String, String)> = LIVE_SITES.iter().map(|s| (s.to_string(), cbtv::site::display_name(&cbtv::site::host_of(s).unwrap_or_default()))).collect();
+pub fn filter_form(p: &browse::Params, open: bool) -> String {
+    let sites: Vec<(String, String)> = LIVE_SITES.iter().map(|s| (s.to_string(), theme::source_name(&cbtv::site::host_of(s).unwrap_or_default()))).collect();
     let years: Vec<(String, String)> = if browse::supports_year(&p.site) {
         (1990..=browse::current_year()).rev().map(|y| (y.to_string(), y.to_string())).collect()
     } else { Vec::new() };
     format!(
-        "<form action=\"/lite/browse\" method=\"get\" style=\"margin:10px 0\">\
-<h2>Lọc phim</h2>{}{}{}{}{}\
-<input type=\"submit\" value=\"Lọc\"> <a href=\"/lite\">Xóa lọc</a></form>",
+        "<details{}><summary>Lọc phim</summary><form action=\"/lite/browse\" method=\"get\" style=\"margin:10px 0\">\
+{}{}{}{}{}\
+<input type=\"submit\" value=\"Lọc phim\"> <a class=\"ep\" href=\"/lite\">Xóa lọc</a></form></details>",
+        if open { " open" } else { "" },
         select_html("site", "Nguồn", &sites, &p.site),
         select_html("kind", "Phân nhóm", &browse::kinds(&p.site), &p.kind),
         select_html("genre", "Thể loại", &browse::genres(&p.site), &p.genre),
@@ -389,11 +395,11 @@ pub async fn lite_browse(State(app): State<App>, Query(q): Query<Q>) -> Response
     keep(&mut p.genre, &browse::genres(&p.site), "thể loại", &mut dropped);
     keep(&mut p.country, &browse::countries(&p.site), "quốc gia", &mut dropped);
     if !p.year.is_empty() && !browse::supports_year(&p.site) { p.year.clear(); dropped.push("năm"); }
-    let form = filter_form(&p);
+    let form = filter_form(&p, true);
     match browse_page(&app, &p).await {
         Ok(v) => {
             let films: Vec<Film> = serde_json::from_value(v.get("films").cloned().unwrap_or(Value::Null)).unwrap_or_default();
-            let src_name = cbtv::site::display_name(&cbtv::site::host_of(&p.site).unwrap_or_default());
+            let src_name = theme::source_name(&cbtv::site::host_of(&p.site).unwrap_or_default());
             let mut body = format!("{form}<h1>Phim · {}</h1>", esc(&src_name));
             if !dropped.is_empty() {
                 body.push_str(&format!("<p class=\"note\">Đã bỏ lọc {} vì nguồn này không hỗ trợ.</p>", dropped.join(", ")));
@@ -504,6 +510,21 @@ mod lite_tests {
         assert!(!native_hls("Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36"));
         assert!(!native_hls("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0"));
         assert!(!native_hls("Mozilla/5.0 (X11; Linux x86_64; rv:121.0) Gecko/20100101 Firefox/121.0"));
+    }
+
+    #[test]
+    fn lite_css_ios12_safe_and_theme() {
+        let p = page("x", "y").0;
+        for bad in ["aspect-ratio", "focus-visible", "inset:", "clamp(", ":is(", ":where(", "backdrop-filter"] {
+            assert!(!p.contains(bad), "CSS lite cấm {bad}");
+        }
+        for ok in ["#0b0b0f", "#c2410c", "-webkit-sticky", "-webkit-line-clamp", "safe-area-inset", "min-height:44px", "font-size:16px", "/favicon.svg", "<polygon"] {
+            assert!(p.contains(ok), "thiếu {ok}");
+        }
+        let f = Film::new("https://www.kkphim.com/phim/x", "Phim X", Some("https://img.example/x.jpg".into()), Some("Tập 3 • 2024 • Hành động".into()));
+        let c = film_card(&f);
+        assert!(c.contains("class=\"badge\">Tập 3<"), "{c}");
+        assert!(c.contains("2024 · Hành động"), "{c}");
     }
 
     #[test]

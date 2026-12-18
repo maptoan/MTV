@@ -470,7 +470,7 @@ fn login_page(auth: &Auth, csrf: &str, msg: &str, stage_verify: bool, email: &st
 <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
 <input type=\"hidden\" name=\"email\" value=\"{}\">\
 <input type=\"hidden\" name=\"next\" value=\"{}\">\
-<p><input type=\"text\" name=\"code\" inputmode=\"numeric\" pattern=\"[0-9]*\" autocomplete=\"one-time-code\" placeholder=\"Mã 6 số\" maxlength=\"12\"></p>\
+<label for=\"code\">Mã 6 số</label><p><input id=\"code\" type=\"text\" name=\"code\" inputmode=\"numeric\" pattern=\"[0-9]*\" autocomplete=\"one-time-code\" placeholder=\"Mã 6 số\" maxlength=\"12\"></p>\
 <p><input type=\"submit\" value=\"Đăng nhập\"></p></form>\
 <p class=\"note\"><a href=\"/login?next={}\">Gửi mã khác</a> (cách lần gửi trước ít nhất 60 giây)</p>",
             esc(email),
@@ -483,24 +483,22 @@ fn login_page(auth: &Auth, csrf: &str, msg: &str, stage_verify: bool, email: &st
             "<form method=\"post\" action=\"/login\">\
 <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
 <input type=\"hidden\" name=\"next\" value=\"{}\">\
-<p><input type=\"email\" name=\"email\" autocomplete=\"email\" autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\" placeholder=\"Email của bạn\"></p>\
+<label for=\"email\">Email</label><p><input id=\"email\" type=\"email\" name=\"email\" autocomplete=\"email\" autocapitalize=\"none\" autocorrect=\"off\" spellcheck=\"false\" placeholder=\"Email của bạn\"></p>\
 <p><input type=\"submit\" value=\"Gửi mã đăng nhập\"></p></form>",
             esc(next)
         )
     };
     Html(format!(
         "<!DOCTYPE html><html lang=\"vi\"><head><meta charset=\"utf-8\">\
-<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
+<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\
 <meta name=\"robots\" content=\"noindex,nofollow,noarchive\">\
+<meta name=\"theme-color\" content=\"#0b0b0f\">\
+<link rel=\"icon\" href=\"/favicon.svg\" type=\"image/svg+xml\">\
 <title>Đăng nhập - MTV</title><style>\
-body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#111;color:#eee;margin:0;padding:24px}}\
-.box{{max-width:360px;margin:8vh auto;background:#1d1d1d;border-radius:10px;padding:20px}}\
-h1{{font-size:20px;margin:0 0 14px}}a{{color:#ffb26b}}\
-input[type=email],input[type=text]{{width:100%;box-sizing:border-box;padding:11px;font-size:16px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}}\
-input[type=submit]{{width:100%;padding:11px;font-size:16px;border-radius:6px;border:0;background:#ea580c;color:#fff}}\
-.note{{color:#bbb;font-size:13px}}.warn{{color:#ffb26b}}</style></head><body>\
-<div class=\"box\"><h1>MTV</h1>{}{}</div></body></html>",
-        if msg.is_empty() { String::new() } else { format!("<p class=\"warn\">{}</p>", esc(msg)) },
+*{{-webkit-box-sizing:border-box;box-sizing:border-box}}body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#0b0b0f;color:#f5f2ec;margin:0;padding:24px;padding-bottom:calc(24px + env(safe-area-inset-bottom));line-height:1.5}}.box{{max-width:380px;margin:7vh auto;background:#15151c;border:1px solid #262633;border-radius:16px;padding:26px 22px}}.logo{{width:64px;height:64px;margin:0 auto 10px}}.logo svg{{width:64px;height:64px;display:block}}h1{{font-size:24px;margin:0;text-align:center;letter-spacing:2px}}.sub{{color:#a8a29e;text-align:center;margin:6px 0 18px;font-size:14px}}a{{color:#fb923c;display:inline-block;min-height:44px;line-height:44px}}a:focus,input:focus{{outline:2px solid #fb923c;outline-offset:2px}}label{{display:block;margin:12px 0 6px;color:#a8a29e;font-size:14px}}input[type=email],input[type=text]{{width:100%;min-height:48px;padding:11px 12px;font-size:16px;border-radius:10px;border:1px solid #78716c;background:#1c1c26;color:#f5f2ec}}input[name=code]{{text-align:center;font-size:22px;letter-spacing:6px}}input[type=submit]{{width:100%;min-height:48px;padding:11px;font-size:16px;font-weight:700;border-radius:10px;border:0;background:#c2410c;color:#fff;-webkit-appearance:none;cursor:pointer}}.note{{color:#a8a29e;font-size:13px}}.warn{{color:#fb923c}}</style></head><body>\
+<div class=\"box\"><div class=\"logo\">{}</div><h1>MTV</h1><p class=\"sub\">Đăng nhập bằng mã gửi tới email của bạn</p>{}{}</div></body></html>",
+        theme::LOGO_SVG,
+        if msg.is_empty() { String::new() } else { format!("<p class=\"warn\" role=\"alert\">{}</p>", esc(msg)) },
         form
     ))
 }
@@ -698,12 +696,12 @@ fn setup_page(token: &str, msg: &str) -> Html<String> {
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
 <meta name=\"robots\" content=\"noindex,nofollow,noarchive\">\
 <title>Nạp khóa gửi thư - MTV</title><style>\
-body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#111;color:#eee;margin:0;padding:24px}}\
-.box{{max-width:420px;margin:8vh auto;background:#1d1d1d;border-radius:10px;padding:20px}}\
+body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#0b0b0f;color:#f5f2ec;margin:0;padding:24px}}\
+.box{{max-width:420px;margin:8vh auto;background:#15151c;border:1px solid #262633;border-radius:16px;padding:22px}}\
 h1{{font-size:20px;margin:0 0 14px}}label{{display:block;margin:12px 0 4px;color:#bbb;font-size:14px}}\
 input[type=password],input[type=email]{{width:100%;box-sizing:border-box;padding:11px;font-size:16px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}}\
 input[type=submit]{{width:100%;padding:11px;font-size:16px;border-radius:6px;border:0;background:#ea580c;color:#fff;margin-top:16px}}\
-.warn{{color:#ffb26b}}</style></head><body><div class=\"box\">\
+.warn{{color:#fb923c}}</style></head><body><div class=\"box\">\
 <h1>Nạp khóa gửi thư (một lần)</h1>{}\
 <form method=\"post\" action=\"/setup-mail\" autocomplete=\"off\">\
 <input type=\"hidden\" name=\"token\" value=\"{}\">\
@@ -878,8 +876,8 @@ pub async fn setup_post(State(app): State<App>, headers: axum::http::HeaderMap, 
         "<!DOCTYPE html><html lang=\"vi\"><head><meta charset=\"utf-8\">\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
 <meta name=\"robots\" content=\"noindex,nofollow,noarchive\"><title>Xong - MTV</title></head>\
-<body style=\"font-family:-apple-system,Helvetica,Arial,sans-serif;background:#111;color:#eee;padding:24px\">\
-<p>Đã lưu khóa gửi thư và gửi thư thử thành công. Trang nạp khóa đã tự đóng. <a style=\"color:#ffb26b\" href=\"/login\">Tới trang đăng nhập</a></p></body></html>".into(),
+<body style=\"font-family:-apple-system,Helvetica,Arial,sans-serif;background:#0b0b0f;color:#f5f2ec;padding:24px\">\
+<p>Đã lưu khóa gửi thư và gửi thư thử thành công. Trang nạp khóa đã tự đóng. <a style=\"color:#fb923c\" href=\"/login\">Tới trang đăng nhập</a></p></body></html>".into(),
     ))
 }
 
@@ -1019,6 +1017,18 @@ mod tests {
             assert_eq!(std::fs::metadata(&cfg).unwrap().permissions().mode() & 0o777, 0o600);
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn login_page_theme_a() {
+        let a = test_auth();
+        let p = login_page(&a, "csrf", "", false, "", "/").0;
+        for ok in ["#0b0b0f", "#c2410c", "<polygon", "/favicon.svg", "autocomplete=\"email\"", "font-size:16px"] {
+            assert!(p.contains(ok), "thiếu {ok}");
+        }
+        assert!(!p.contains("#ea580c;color:#fff") && !p.contains("background:#ea580c"));
+        let v = login_page(&a, "csrf", "", true, "a@example.com", "/").0;
+        assert!(v.contains("autocomplete=\"one-time-code\"") && v.contains("inputmode=\"numeric\""));
     }
 
     #[tokio::test]

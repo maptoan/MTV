@@ -793,6 +793,14 @@ async fn asset_js(axum::extract::Path(name): axum::extract::Path<String>) -> Api
     Ok(([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=86400")], body).into_response())
 }
 
+async fn favicon_svg() -> Response {
+    ([(header::CONTENT_TYPE, "image/svg+xml; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=86400")], theme::FAVICON_SVG).into_response()
+}
+
+async fn manifest_webmanifest() -> Response {
+    ([(header::CONTENT_TYPE, "application/manifest+json; charset=utf-8"), (header::CACHE_CONTROL, "public, max-age=86400")], theme::MANIFEST).into_response()
+}
+
 async fn robots_txt() -> Response {
     ([(header::CONTENT_TYPE, "text/plain; charset=utf-8"), (header::CACHE_CONTROL, "no-store")], "User-agent: *\nDisallow: /\n").into_response()
 }
@@ -815,7 +823,7 @@ fn sec_headers(h: &mut axum::http::HeaderMap, path: &str, public: bool) {
         if path.starts_with("/player/embed") {
             "sandbox allow-scripts; default-src 'self' https: data: blob:; script-src 'self' https: 'unsafe-inline' 'unsafe-eval'; style-src 'self' https: 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; connect-src 'self' https:; frame-src https:; worker-src 'self' blob:; base-uri https:; frame-ancestors 'self'; object-src 'none'"
         } else if path.starts_with("/lite") {
-            "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src https:; media-src 'self' https:; frame-src https: 'self'; connect-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'"
+            "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src 'self' https:; media-src 'self' https:; frame-src https: 'self'; connect-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'"
         } else {
             "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; media-src 'self' https: http: blob:; connect-src 'self' https: http:; frame-src 'self' https: http:; frame-ancestors 'self'; worker-src 'self' blob:"
         }
@@ -835,7 +843,7 @@ async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) 
     let path = req.uri().path().to_string();
     // Khóa đăng nhập mã email cho hostname công cộng; Tailscale nội bộ giữ nguyên.
     let public = auth::is_public(host, req.headers());
-    if public && !matches!(path.as_str(), "/robots.txt" | "/login" | "/login/verify" | "/logout" | "/setup-mail") {
+    if public && !matches!(path.as_str(), "/robots.txt" | "/favicon.svg" | "/manifest.webmanifest" | "/login" | "/login/verify" | "/logout" | "/setup-mail") {
         let cookie = req.headers().get(header::COOKIE).and_then(|v| v.to_str().ok());
         if app.auth.session_email(cookie).is_none() {
             let mut resp = if path.starts_with("/api/") || path.starts_with("/player/") || path.starts_with("/assets/") {
@@ -861,7 +869,7 @@ async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) 
     let mut resp = Response::from_parts(parts, axum::body::Body::from(bytes));
     let h = resp.headers_mut();
     sec_headers(h, &path, public);
-    if public || path.starts_with("/lite") || path == "/" {
+    if (public || path.starts_with("/lite") || path == "/") && !matches!(path.as_str(), "/favicon.svg" | "/manifest.webmanifest") {
         h.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
     }
     eprintln!("{} {} {} {}ms", method, path, resp.status().as_u16(), t0.elapsed().as_millis());
@@ -879,6 +887,8 @@ fn router(app: App) -> Router {
         .route("/lite/list", get(lite::lite_list))
         .route("/healthz", get(healthz))
         .route("/robots.txt", get(robots_txt))
+        .route("/favicon.svg", get(favicon_svg))
+        .route("/manifest.webmanifest", get(manifest_webmanifest))
         .route("/login", get(auth::login_get).post(auth::login_post))
         .route("/login/verify", post(auth::login_verify))
         .route("/logout", get(auth::logout))
