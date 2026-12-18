@@ -171,7 +171,7 @@ async function home(){
     const j=await api('/api/home');
     homeRows=j.rows||[];
     const hist=loadHistory().slice(0,10);
-    let h=`<h1>Kết quả: ${esc(q)}</h1>`;
+    let h='';
     if(hist.length)h+='<div class="rowhead"><h2>Tiếp tục xem</h2><button onclick="showHistory()">Lịch sử</button></div><div class="histList">'+hist.map(histCard).join('')+'</div>';
     h+=homeRows.map((r,i)=>{const cards=dedupeCards(r.cards);const shown=cards.slice(0,18);
       return `<div class="rowhead"><h2>${esc(r.title)}</h2>${r.more?`<button onclick="listMore(decodeURIComponent('${enc(r.more)}'))">Xem thêm →</button>`:cards.length>shown.length?`<button id="rowbtn-${i}" onclick="expandRow(${i})">Xem thêm →</button>`:''}</div><div class="grid" id="row-${i}">${shown.map((c,j)=>filmCard(c.film,c.chip,j)).join('')}</div>`}).join('');
@@ -397,7 +397,7 @@ window.addEventListener('message',e=>{
     const sel=document.getElementById('site');
     sitesData=j.sites;for(const s of j.sites){const o=document.createElement('option');o.value=s.url;o.textContent=sourceName(s.host)+(s.resting?' (đang nghỉ)':'');o.disabled=!!s.resting;sel.appendChild(o)}sel.onchange=syncFilters;syncFilters();
   }catch(e){}
-  if(location.protocol==='http:')document.querySelector('header').insertAdjacentHTML('beforeend','<a href="https://oracle-us-exit.tail69e5d0.ts.net:8443" style="color:#fb923c;font-size:13px">Mở bản HTTPS để giữ lịch sử</a>');
+  if(location.protocol==='http:')document.querySelector('footer').insertAdjacentHTML('beforeend','<a href="https://oracle-us-exit.tail69e5d0.ts.net:8443">Mở bản HTTPS để giữ lịch sử</a>');
   if(location.hash.indexOf('#browse?')===0){
     const q=new URLSearchParams(location.hash.slice(8));
     if(q.get('site'))document.getElementById('site').value=q.get('site');
