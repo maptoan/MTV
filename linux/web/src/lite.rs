@@ -46,9 +46,9 @@ fn page(title: &str, body: &str) -> Html<String> {
 <title>{} - MTV</title><style>\
 body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#111;color:#eee;margin:0;padding:10px}}\
 a{{color:#ffb26b;text-decoration:none}}h1{{font-size:20px}}h2{{font-size:16px;margin:18px 0 8px}}\
-.grid{{overflow:hidden;font-size:0}}.card{{display:inline-block;vertical-align:top;width:31%;margin:1%;background:#1d1d1d;border-radius:8px;overflow:hidden;font-size:13px}}\
-.card img{{width:100%;height:44vw;max-height:340px;object-fit:cover;object-position:center top;display:block;background:#333}}\
-.card .t{{padding:6px;font-size:13px;min-height:34px;overflow:hidden}}\
+.grid{{overflow:hidden;font-size:0;max-width:1280px;margin:0 auto}}.card{{display:inline-block;vertical-align:top;width:31.33%;margin:1%;background:#1d1d1d;border-radius:8px;overflow:hidden;font-size:13px}}\
+.poster{{position:relative;padding-top:150%;background:#222}}.poster img{{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:cover;object-position:center top;display:block}}.poster.noimg span{{position:absolute;top:45%;left:0;right:0;text-align:center;color:#888;padding:0 6px;font-size:13px}}\
+.card .t{{padding:6px;font-size:13px;height:32px;line-height:16px;overflow:hidden}}@media(min-width:600px){{.card{{width:23%}}}}@media(min-width:900px){{.card{{width:18%}}}}@media(min-width:1200px){{.card{{width:14.66%}}}}select{{font-size:16px;padding:8px;border-radius:6px;border:1px solid #444;background:#222;color:#eee;max-width:46%;margin:2px}}\
 input[type=text]{{width:70%;padding:9px;font-size:16px;border-radius:6px;border:1px solid #444;background:#222;color:#eee}}\
 input[type=submit]{{padding:9px 14px;font-size:16px;border-radius:6px;border:0;background:#ea580c;color:#fff}}\
 .ep{{display:inline-block;margin:4px;padding:8px 12px;background:#262626;border-radius:6px}}\
