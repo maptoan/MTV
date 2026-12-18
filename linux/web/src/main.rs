@@ -347,6 +347,7 @@ struct Q {
     page: Option<i64>,
     cursor: Option<i64>,
     film: Option<String>,
+    play: Option<String>,
 }
 
 async fn healthz(State(app): State<App>) -> Json<Value> {
@@ -544,9 +545,12 @@ pub async fn episode_source(ep: &str, film: Option<&str>) -> ApiResult<EpisodeSo
 /// Server mặc định: đường phát được ngay trước — trình phát nhúng của
 /// KKPhim/VSMOV, rồi dự phòng KKPhim/NguonC; HLS (bỏ quảng cáo) chọn tay.
 pub fn default_server<'a>(servers: &'a [Server]) -> Option<&'a Server> {
-    servers.iter().find(|s| s.kind == "embed")
+    // Autoplay 18/12: embed phimapi đo thật không tự phát dù mọi tham số;
+    // HLS do MTV kiểm soát (tự phát, chặn tiếng thì tắt tiếng + nút bật tiếng).
+    servers.iter().find(|s| s.kind == "m3u8")
         .or_else(|| servers.iter().find(|s| s.kind.starts_with("kk-")))
         .or_else(|| servers.iter().find(|s| s.kind.starts_with("nc-")))
+        .or_else(|| servers.iter().find(|s| s.kind == "embed"))
         .or_else(|| servers.first())
 }
 
@@ -587,18 +591,22 @@ async fn api_resolve(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Js
     }
     // Dự phòng KKPhim cho nguồn HTML: link HLS của CDN chặn IP máy chủ nên
     // manifest qua máy chủ hỏng; nhúng thẳng trình phát phimapi như tập KKPhim.
-    if server.as_ref().map(|s| s.kind.starts_with("kk-")).unwrap_or(false) && is_hls && !video.file {
-        let enc: String = url::form_urlencoded::byte_serialize(video.url.as_bytes()).collect();
+    let backup_hls = server.as_ref().map(|s| s.kind.starts_with("kk-") || s.kind.starts_with("nc-")).unwrap_or(false);
+    if backup_hls && is_hls && !video.file {
+        // HLS thẳng CDN (CORS * đo 18/12 qua IP VN): MTV tự phát được,
+        // embed phimapi chờ bấm Play nên chỉ còn là dự phòng chọn tay.
+        let tok = app.issue(&video.url, &ep, "manifest");
         return Ok(Json(json!({
-            "mode": "embed", "embedMode": "direct",
-            "embedUrl": format!("https://player.phimapi.com/player/?url={enc}"), "epUrl": ep,
-            "servers": src.servers, "server": server.map(|s| s.kind)
+            "mode": "hls", "manifestToken": tok, "direct": true, "hlsFull": video.hls,
+            "subs": subs, "servers": src.servers, "server": server.map(|s| s.kind)
         })));
     }
     if is_hls && !video.file {
         let tok = app.issue(&video.url, &ep, "manifest");
+        let ep_host = cbtv::site::host_of(&ep).unwrap_or_default();
+        let direct = ep_host.contains("kkphim") || ep_host.contains("dexter");
         Ok(Json(json!({
-            "mode": "hls", "manifestToken": tok, "hlsFull": video.hls,
+            "mode": "hls", "manifestToken": tok, "direct": direct, "hlsFull": video.hls,
             "subs": subs, "servers": src.servers, "server": server.map(|s| s.kind)
         })))
     } else if is_hls {
@@ -1024,7 +1032,7 @@ mod tests {
         filter_search(&mut page, "Tiên Nghịch");
         assert_eq!(page.sections[0].title, "yanhh3d.ee — 1 phim");
         let kk = vec![Server::new("HLS", "m3u8"), Server::new("Trình phát KKPhim", "embed")];
-        assert_eq!(default_server(&kk).unwrap().kind, "embed");
+        assert_eq!(default_server(&kk).unwrap().kind, "m3u8");
         let sf = vec![Server::new("VIETSUB V2", "pro"), Server::new("KKPhim Vietsub", "kk-vs")];
         assert_eq!(default_server(&sf).unwrap().kind, "kk-vs");
     }

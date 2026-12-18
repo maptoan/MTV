@@ -229,7 +229,7 @@ pub async fn lite_film(State(app): State<App>, Query(q): Query<Q>) -> Response {
                 body.push_str(&format!("<p>{}</p>", esc(&short)));
             }
             if let Some(first) = d.groups.first().and_then(|g| g.episodes.first()) {
-                body.push_str(&format!("<p><a class=\"ep big\" href=\"/lite/watch?ep={}&amp;film={}\">▶ Xem ngay</a></p>", enc(&first.url), enc(&url)));
+                body.push_str(&format!("<p><a class=\"ep big\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1\">▶ Xem ngay</a></p>", enc(&first.url), enc(&url)));
             }
             body.push_str("<div class=\"clear\"></div>");
             if d.groups.is_empty() {
@@ -240,13 +240,13 @@ pub async fn lite_film(State(app): State<App>, Query(q): Query<Q>) -> Response {
                 let eps: Vec<_> = g.episodes.iter().take(600).collect();
                 if eps.len() <= 50 {
                     for ep in &eps {
-                        body.push_str(&format!("<a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}\">{}</a>", enc(&ep.url), enc(&url), esc(&ep.title)));
+                        body.push_str(&format!("<a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1\">{}</a>", enc(&ep.url), enc(&url), esc(&ep.title)));
                     }
                 } else {
                     for (ci, chunk) in eps.chunks(50).enumerate() {
                         body.push_str(&format!("<details{}><summary>Tập {}–{}</summary>", if ci == 0 { " open" } else { "" }, ci * 50 + 1, ci * 50 + chunk.len()));
                         for ep in chunk {
-                            body.push_str(&format!("<a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}\">{}</a>", enc(&ep.url), enc(&url), esc(&ep.title)));
+                            body.push_str(&format!("<a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1\">{}</a>", enc(&ep.url), enc(&url), esc(&ep.title)));
                         }
                         body.push_str("</details>");
                     }
@@ -266,7 +266,7 @@ fn server_links(ep: &str, film: Option<&str>, servers: &[Server], current: &str)
     for sv in servers {
         let on = sv.kind == current;
         h.push_str(&format!(
-            "<a class=\"ep{}\" href=\"/lite/watch?ep={}&amp;film={}&amp;server={}\">{}{}</a>",
+            "<a class=\"ep{}\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1&amp;server={}\">{}{}</a>",
             if on { " on" } else { "" },
             enc(ep),
             enc(film.unwrap_or("")),
@@ -305,11 +305,11 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
                     body.push_str("<p>");
                     if i > 0 {
                         let p = &g.episodes[i - 1];
-                        body.push_str(&format!("<a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}\">← Tập trước ({})</a>", enc(&p.url), enc(f), esc(&p.title)));
+                        body.push_str(&format!("<a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1\">← Tập trước ({})</a>", enc(&p.url), enc(f), esc(&p.title)));
                     }
                     if i + 1 < g.episodes.len() {
                         let n = &g.episodes[i + 1];
-                        body.push_str(&format!("<a class=\"ep big\" href=\"/lite/watch?ep={}&amp;film={}\">Tập tiếp theo ({}) →</a>", enc(&n.url), enc(f), esc(&n.title)));
+                        body.push_str(&format!("<a class=\"ep big\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1\">Tập tiếp theo ({}) →</a>", enc(&n.url), enc(f), esc(&n.title)));
                     }
                     body.push_str("</p>");
                     break;
@@ -332,7 +332,7 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
     // HLS vẫn chọn tay được ở hàng đổi máy chủ. Safari giữ HLS trước, trừ VSMOV
     // và nguồn HTML có dự phòng KKPhim (streamfree proxied không đáng tin).
     let has_backup = src.servers.iter().any(|s| s.kind.starts_with("kk-") || s.kind.starts_with("nc-"));
-    let prefer_embed = want.is_empty() && (!can_hls || ep_host0.contains("vsmov") || has_backup);
+    let prefer_embed = want.is_empty() && (!can_hls || ep_host0.contains("vsmov"));
     let server = src.servers.iter().find(|s| s.kind == want)
         .or_else(|| if prefer_embed { super::default_server(&src.servers) } else { None })
         .or_else(|| src.servers.first()).cloned();
@@ -370,16 +370,22 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
                 "<p class=\"warn\">Trình duyệt này không phát trực tiếp định dạng HLS. Hãy mở <a href=\"/?full=1\">bản đầy đủ</a> để xem phim này.</p>"
             });
         }
-        body.push_str(&format!("<div class=\"frame\"><video controls playsinline webkit-playsinline preload=\"metadata\" referrerpolicy=\"no-referrer\" src=\"{}\">{}</video></div>", esc(&vsrc), track));
+        let intent = q.play.as_deref() == Some("1");
+        if intent && can_hls {
+            body.push_str("<p class=\"note\">Đang tự phát tắt tiếng (giới hạn trình duyệt). Chạm biểu tượng loa trên trình phát để bật tiếng.</p>");
+        }
+        let ap = if intent { " autoplay muted" } else { "" };
+        body.push_str(&format!("<div class=\"frame\"><video controls playsinline webkit-playsinline{ap} preload=\"{}\" referrerpolicy=\"no-referrer\" src=\"{}\">{}</video></div>", if intent { "auto" } else { "metadata" }, esc(&vsrc), track));
         if ep_host.contains("vsmov") {
             body.push_str("<p class=\"warn\">Nguồn này dùng đoạn phim ngụy trang, Safari đời cũ thường không phát được. Hãy thử máy chủ phát khác hoặc bản đầy đủ trên máy mới.</p>");
         }
         body.push_str(&format!(
-            "<p class=\"note\">Không phát được? <a href=\"/lite/watch?ep={}&amp;direct=1\">Thử tải thẳng từ nguồn</a> hoặc đổi máy chủ phát phía trên.</p>",
+            "<p class=\"note\">Không phát được? <a href=\"/lite/watch?ep={}&amp;direct=1&amp;play=1\">Thử tải thẳng từ nguồn</a> hoặc đổi máy chủ phát phía trên.</p>",
             enc(&ep)
         ));
     } else if is_hls {
-        body.push_str(&format!("<div class=\"frame\"><video controls playsinline webkit-playsinline preload=\"metadata\" referrerpolicy=\"no-referrer\" src=\"{}\"></video></div>", esc(&video.url)));
+        let ap = if q.play.as_deref() == Some("1") { " autoplay muted" } else { "" };
+        body.push_str(&format!("<div class=\"frame\"><video controls playsinline webkit-playsinline{ap} preload=\"auto\" referrerpolicy=\"no-referrer\" src=\"{}\"></video></div>", esc(&video.url)));
     } else {
         // Qua /player/embed (token): nguồn khóa Referer như streamfree được
         // máy chủ tải hộ; sandbox không allow-same-origin để mã nguồn không
