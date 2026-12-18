@@ -345,6 +345,7 @@ struct Q {
     year: Option<String>,
     page: Option<i64>,
     cursor: Option<i64>,
+    film: Option<String>,
 }
 
 async fn healthz(State(app): State<App>) -> Json<Value> {
@@ -423,6 +424,11 @@ pub fn filter_search(page: &mut FilmPage, query: &str) {
     page.films.retain(&keep);
     for s in &mut page.sections {
         s.films.retain(&keep);
+        // Core đặt tiêu đề "host — N phim" trước khi web lọc phim không liên
+        // quan: đếm lại để số trên tiêu đề khớp số thẻ hiện thật.
+        if let Some((host, _)) = s.title.split_once(" — ") {
+            s.title = format!("{host} — {} phim", s.films.len());
+        }
     }
     page.sections.retain(|s| !s.films.is_empty());
 }
@@ -467,7 +473,10 @@ pub async fn browse_page(app: &App, p: &browse::Params) -> ApiResult<Value> {
     let page = cbtv::site::list(&url).await?;
     let mut films = page.films.clone();
     for sec in &page.sections { films.extend(sec.films.iter().cloned()); }
-    let has_next = page.next_url.is_some() && !films.is_empty();
+    // Nguồn HTML không phân trang (capability paginate=false): next_url của
+    // trang chủ nguồn không phải trang 2 thật, hasNext phải false nhất quán note.
+    let paginate = browse::capability(&p.site).get("paginate").and_then(|v| v.as_bool()).unwrap_or(true);
+    let has_next = paginate && page.next_url.is_some() && !films.is_empty();
     let next_cursor = page.next_url.as_deref().and_then(|u| {
         u.split("skip=").nth(1).and_then(|x| x.trim_end_matches(".json").parse::<i64>().ok())
     });
@@ -509,10 +518,41 @@ async fn api_film(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<
     Ok(Json(serde_json::to_value(d).unwrap_or(json!({}))))
 }
 
+/// Nguồn phát một tập, kèm server dự phòng KKPhim/NguonC như bản app
+/// (kk_phim::source) cho trang HTML tự có trình phát (yanhh3d/hoathinh3d/
+/// hhkungfu nhúng streamfree — đường proxied không đáng tin). Chỉ gắn khi
+/// client gửi film URL hợp lệ và tập thật sự thuộc chi tiết phim đó.
+pub async fn episode_source(ep: &str, film: Option<&str>) -> ApiResult<EpisodeSource> {
+    if let Some(f) = film.filter(|f| check_user_url(f).is_ok()) {
+        if cbtv::kk_phim::applies_to(ep) || cbtv::nguon_c::applies_to(ep) {
+            if let Ok(d) = cbtv::site::detail(f).await {
+                let found = d.groups.iter().find_map(|g| {
+                    g.episodes.iter().find(|e| e.url == ep).map(|e| (g.clone(), e.clone()))
+                });
+                if let Some((g, e)) = found {
+                    if let Ok(s) = cbtv::kk_phim::source(&d, Some(&g), &e).await {
+                        return Ok(s);
+                    }
+                }
+            }
+        }
+    }
+    Ok(cbtv::site::source(ep).await?)
+}
+
+/// Server mặc định: đường phát được ngay trước — trình phát nhúng của
+/// KKPhim/VSMOV, rồi dự phòng KKPhim/NguonC; HLS (bỏ quảng cáo) chọn tay.
+pub fn default_server<'a>(servers: &'a [Server]) -> Option<&'a Server> {
+    servers.iter().find(|s| s.kind == "embed")
+        .or_else(|| servers.iter().find(|s| s.kind.starts_with("kk-")))
+        .or_else(|| servers.iter().find(|s| s.kind.starts_with("nc-")))
+        .or_else(|| servers.first())
+}
+
 async fn api_source(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<Value>> {
     let ep = check_user_url(q.ep.as_deref().unwrap_or(""))?;
     let _p = app.permit().await?;
-    let src = cbtv::site::source(&ep).await?;
+    let src = episode_source(&ep, q.film.as_deref()).await?;
     Ok(Json(json!({
         "epUrl": src.ep_url, "servers": src.servers, "pageMode": src.page_mode,
         "directEmbed": src.direct_embed, "next": src.next
@@ -526,12 +566,14 @@ pub fn is_streamfree(url: &str) -> bool {
 async fn api_resolve(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<Value>> {
     let ep = check_user_url(q.ep.as_deref().unwrap_or(""))?;
     let _p = app.permit().await?;
-    let src = cbtv::site::source(&ep).await?;
+    let src = episode_source(&ep, q.film.as_deref()).await?;
     let want = q.server.clone().unwrap_or_default();
     if src.page_only() || want == EpisodeSource::PAGE_SERVER {
         return Ok(Json(json!({ "mode": "page", "url": ep, "servers": src.servers })));
     }
-    let server = src.servers.iter().find(|s| s.kind == want).or_else(|| src.servers.first()).cloned();
+    let server = src.servers.iter().find(|s| s.kind == want)
+        .or_else(|| if want.is_empty() { default_server(&src.servers) } else { src.servers.first() })
+        .cloned();
     let video = cbtv::site::video_of(&src, server.as_ref()).await?;
     let m3u8 = url::Url::parse(&video.url).map(|u| u.path().to_ascii_lowercase().ends_with(".m3u8")).unwrap_or(false);
     let is_hls = video.file || video.hls || m3u8;
@@ -541,6 +583,16 @@ async fn api_resolve(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Js
     }
     for s in &video.subs {
         subs.push(json!({ "label": s.label, "lang": s.lang, "token": app.issue(&s.url, &ep, "sub") }));
+    }
+    // Dự phòng KKPhim cho nguồn HTML: link HLS của CDN chặn IP máy chủ nên
+    // manifest qua máy chủ hỏng; nhúng thẳng trình phát phimapi như tập KKPhim.
+    if server.as_ref().map(|s| s.kind.starts_with("kk-")).unwrap_or(false) && is_hls && !video.file {
+        let enc: String = url::form_urlencoded::byte_serialize(video.url.as_bytes()).collect();
+        return Ok(Json(json!({
+            "mode": "embed", "embedMode": "direct",
+            "embedUrl": format!("https://player.phimapi.com/player/?url={enc}"), "epUrl": ep,
+            "servers": src.servers, "server": server.map(|s| s.kind)
+        })));
     }
     if is_hls && !video.file {
         let tok = app.issue(&video.url, &ep, "manifest");
@@ -683,7 +735,7 @@ fn strip_meta_refresh(html: &str) -> String {
     out
 }
 
-async fn player_embed(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Html<String>> {
+async fn player_embed(State(app): State<App>, headers: axum::http::HeaderMap, Query(q): Query<Q>) -> ApiResult<Html<String>> {
     let e = app
         .lookup(q.token.as_deref().unwrap_or(""), "embed")
         .ok_or_else(|| ApiErr::new(StatusCode::FORBIDDEN, "Token không hợp lệ hoặc đã hết hạn"))?;
@@ -705,7 +757,19 @@ async fn player_embed(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<H
                     .unwrap_or_else(|_| "https://streamfree.vip".into());
                 let html = strip_tag(&html, "base");
                 let html = strip_meta_refresh(&html);
-                let out = html.replacen("<head>", &format!("<head><base href=\"{base}/\">"), 1);
+                // App streamfree đọc localStorage ngay khi khởi động: trong
+                // iframe sandbox opaque-origin việc đó ném SecurityError và
+                // trình phát kẹt vòng xoay (đo 18/12). Chèn shim bộ nhớ +
+                // khôi phục đường dẫn /embed/v/<id> mà app dùng để lấy mã phim.
+                let vid: String = e.url.rsplit('/').next().unwrap_or("")
+                    .chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+                let host = headers.get(header::HOST).and_then(|v| v.to_str().ok())
+                    .filter(|h| HOST_OK.contains(h)).unwrap_or("mtv.toanm.ap.vn");
+                let scheme = if auth::is_public(host, &headers) { "https" } else { "http" };
+                let shim = format!(
+                    "<script>(function(){{function mem(){{var m={{}};return{{getItem:function(k){{return k in m?m[k]:null}},setItem:function(k,v){{m[k]=String(v)}},removeItem:function(k){{delete m[k]}},clear:function(){{m={{}}}},key:function(i){{return Object.keys(m)[i]||null}},get length(){{return Object.keys(m).length}}}}}}try{{window.localStorage}}catch(e){{try{{Object.defineProperty(window,'localStorage',{{value:mem()}});Object.defineProperty(window,'sessionStorage',{{value:mem()}})}}catch(x){{}}}}try{{history.replaceState(null,'','{scheme}://{host}/embed/v/{vid}')}}catch(e){{}}}})();</script>"
+                );
+                let out = html.replacen("<head>", &format!("<head><base href=\"{base}/\">{shim}"), 1);
                 let out = if out == html {
                     html.replacen("<head ", &format!("<head><base href=\"{base}/\"><x "), 1)
                 } else {
@@ -735,12 +799,35 @@ async fn robots_txt() -> Response {
 // ---------- Middleware: đếm byte + log không query/token ----------
 const X_ROBOTS_TAG: &str = "noindex, nofollow, noarchive";
 const HOST_OK: &[&str] = &["100.74.146.4:8080", "127.0.0.1:8080", "localhost:8080", "oracle-us-exit:8080", "oracle-us-exit.tail69e5d0.ts.net:8443", "oracle-us-exit.tail69e5d0.ts.net", "mtv.toanm.ap.vn"];
+
+/// Header bảo mật cho MỌI phản hồi, kể cả trả sớm 303/401/403.
+/// HSTS chỉ host công cộng (https qua Cloudflare), không khóa host nội bộ http.
+fn sec_headers(h: &mut axum::http::HeaderMap, path: &str, public: bool) {
+    h.insert("x-robots-tag", X_ROBOTS_TAG.parse().unwrap());
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
+    h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    if public {
+        h.insert(header::STRICT_TRANSPORT_SECURITY, "max-age=31536000".parse().unwrap());
+    }
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        if path.starts_with("/player/embed") {
+            "sandbox allow-scripts; default-src 'self' https: data: blob:; script-src 'self' https: 'unsafe-inline' 'unsafe-eval'; style-src 'self' https: 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; connect-src 'self' https:; frame-src https:; worker-src 'self' blob:; base-uri https:; frame-ancestors 'self'; object-src 'none'"
+        } else if path.starts_with("/lite") {
+            "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src https:; media-src 'self' https:; frame-src https: 'self'; connect-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'"
+        } else {
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; media-src 'self' https: http: blob:; connect-src 'self' https: http:; frame-src 'self' https: http:; frame-ancestors 'self'; worker-src 'self' blob:"
+        }
+            .parse()
+            .unwrap(),
+    );
+}
 async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) -> Response {
     // Chống DNS-rebinding/drive-by: Host phải đúng tên đã chốt.
     let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
     if !HOST_OK.contains(&host) {
         let mut resp = (StatusCode::FORBIDDEN, "Host không được phép").into_response();
-        resp.headers_mut().insert("x-robots-tag", X_ROBOTS_TAG.parse().unwrap());
+        sec_headers(resp.headers_mut(), req.uri().path(), false);
         return resp;
     }
     let method = req.method().clone();
@@ -758,7 +845,7 @@ async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) 
                 (StatusCode::SEE_OTHER, [(header::LOCATION, format!("/login?next={enc}"))]).into_response()
             };
             let h = resp.headers_mut();
-            h.insert("x-robots-tag", X_ROBOTS_TAG.parse().unwrap());
+            sec_headers(h, &path, true);
             h.insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
             eprintln!("{} {} {} auth", method, path, resp.status().as_u16());
             return resp;
@@ -772,26 +859,10 @@ async fn meter(State(app): State<App>, req: axum::extract::Request, next: Next) 
     parts.headers.insert(header::CONTENT_LENGTH, bytes.len().to_string().parse().unwrap());
     let mut resp = Response::from_parts(parts, axum::body::Body::from(bytes));
     let h = resp.headers_mut();
-    h.insert("x-robots-tag", X_ROBOTS_TAG.parse().unwrap());
-    h.insert(header::X_CONTENT_TYPE_OPTIONS, "nosniff".parse().unwrap());
-    h.insert(header::REFERRER_POLICY, "no-referrer".parse().unwrap());
+    sec_headers(h, &path, public);
     if public || path.starts_with("/lite") || path == "/" {
         h.insert(header::CACHE_CONTROL, "private, no-store".parse().unwrap());
     }
-    h.insert(
-        header::CONTENT_SECURITY_POLICY,
-        if path.starts_with("/player/embed") {
-            // Trang trình phát nhúng tải hộ (streamfree): mã nguồn chạy trong
-            // iframe sandbox opaque-origin phía trang cha.
-            "sandbox allow-scripts; default-src 'self' https: data: blob:; script-src 'self' https: 'unsafe-inline' 'unsafe-eval'; style-src 'self' https: 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; connect-src 'self' https:; frame-src https:; worker-src 'self' blob:; base-uri https:; frame-ancestors 'self'; object-src 'none'"
-        } else if path.starts_with("/lite") {
-            "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src https:; media-src 'self' https:; frame-src https: 'self'; connect-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'; object-src 'none'"
-        } else {
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: http: data:; media-src 'self' https: http: blob:; connect-src 'self' https: http:; frame-src 'self' https: http:; frame-ancestors 'self'; worker-src 'self' blob:"
-        }
-            .parse()
-            .unwrap(),
-    );
     eprintln!("{} {} {} {}ms", method, path, resp.status().as_u16(), t0.elapsed().as_millis());
     resp
 }
@@ -835,6 +906,8 @@ async fn main() {
     cbtv::net::set_public_only(true);
     cbtv::prefs::set_proxy_on(false);
     // Prefs của riêng máy chủ: chỉ 9 nguồn sống, không endpoint nào sửa prefs.
+    cbtv::prefs::set_kk_backup(true);
+    cbtv::prefs::set_nc_backup(true);
     cbtv::prefs::set_sites(LIVE_SITES.iter().map(|s| s.to_string()).collect());
     cbtv::prefs::set_base_url(LIVE_SITES[0]);
     cbtv::prefs::flush();
@@ -921,6 +994,28 @@ mod tests {
         assert_eq!(page2.films.len(), 1);
         filter_search(&mut page2, "xyzqqq123khongco");
         assert!(page2.films.is_empty());
+    }
+
+    #[test]
+    fn search_retitle_and_default_server() {
+        let mut page = FilmPage {
+            films: vec![],
+            next_url: None,
+            sections: vec![FilmSection {
+                title: "yanhh3d.ee — 15 phim".into(),
+                films: vec![
+                    Film::new("https://yanhh3d.ee/tien-nghich", "Tiên Nghịch", None, None),
+                    Film::new("https://yanhh3d.ee/phim-khac", "Phim Khác", None, None),
+                ],
+            }],
+            skipped_hosts: vec![],
+        };
+        filter_search(&mut page, "Tiên Nghịch");
+        assert_eq!(page.sections[0].title, "yanhh3d.ee — 1 phim");
+        let kk = vec![Server::new("HLS", "m3u8"), Server::new("Trình phát KKPhim", "embed")];
+        assert_eq!(default_server(&kk).unwrap().kind, "embed");
+        let sf = vec![Server::new("VIETSUB V2", "pro"), Server::new("KKPhim Vietsub", "kk-vs")];
+        assert_eq!(default_server(&sf).unwrap().kind, "kk-vs");
     }
 
     #[test]

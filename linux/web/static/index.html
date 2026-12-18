@@ -24,7 +24,8 @@
   .muted{color:#9aa4b2}.err{color:#f87171;white-space:pre-wrap}
   #player{width:100%;aspect-ratio:16/9;background:#000;border:0;border-radius:10px}
   .hist{font-size:13px}
-  @media(max-width:640px){.grid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr))}header{gap:6px;padding:8px}header input{flex:1 1 120px;min-width:0}header select{flex:1 1 110px;min-width:0}input,select,button{padding:8px 9px;font-size:14px}}
+  #filtersWrap{width:100%}#filtersWrap summary{cursor:pointer;padding:6px 2px;color:#fb923c}
+  @media(max-width:640px){.grid{grid-template-columns:repeat(auto-fill,minmax(104px,1fr))}header{gap:4px;padding:6px}header b{font-size:16px;margin-right:2px}header input{flex:1 1 100px;min-width:0}header select{flex:1 1 90px;min-width:0}input,select,button{padding:6px 7px;font-size:13px}}
 </style>
 </head>
 <body>
@@ -37,14 +38,14 @@
   <button onclick="showHistory()">Lịch sử</button>
   <a href="/lite"><button>Bản nhẹ</button></a>
   <a href="/logout"><button>Đăng xuất</button></a>
-  <span id="filters" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;width:100%">
+  <details id="filtersWrap"><summary>Lọc phim</summary><span id="filters" style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;width:100%">
     <select id="f-kind"><option value="">Phân nhóm: tất cả</option></select>
     <select id="f-genre"><option value="">Thể loại: tất cả</option></select>
     <select id="f-country"><option value="">Quốc gia: tất cả</option></select>
     <select id="f-year"><option value="">Năm: tất cả</option></select>
     <button onclick="browse(1,false)">Lọc phim</button>
     <button onclick="clearFilters()">Xóa lọc</button>
-  </span>
+  </span></details>
 </header>
 <main id="app"><p class="muted">Đang tải…</p></main>
 <script>
@@ -52,15 +53,15 @@ const app=document.getElementById('app');
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const enc=s=>{try{return encodeURIComponent(String(s==null?'':s)).replace(/'/g,'%27')}catch(e){return ''}};
 const safeUrl=u=>{try{const x=new URL(String(u==null?'':u),location.href);if(x.protocol!=='https:'&&x.protocol!=='http:')return '#';x.username='';x.password='';return x.href}catch(e){return '#'}};
-let curFilm=null, curEp=null, curServers=[], saveTimer=null, curServer='', triedServers=[], sitesData=[], browseState=null, browseBusy=false;
+let curFilm=null, curEp=null, curServers=[], saveTimer=null, curServer='', triedServers=[], sitesData=[], browseState=null, browseBusy=false, embedTimer=null;
 async function api(path){const r=await fetch(path);if(r.status===401){location.href='/login?next='+encodeURIComponent(location.pathname);throw new Error('Cần đăng nhập')}const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('Lỗi '+r.status));return j}
-function filmCard(f,chip){return `<div class="card" onclick="film(decodeURIComponent('${enc(f.url)}'))">${f.poster?`<img loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(f.poster)}" alt="">`:''}<div>${esc(f.title)}${f.badge?`<br><span class="badge">${esc(f.badge)}</span>`:''}${chip?`<br><span class="muted">${esc(chip)}</span>`:''}</div></div>`}
+function filmCard(f,chip,idx){return `<div class="card" onclick="film(decodeURIComponent('${enc(f.url)}'))">${f.poster?`<img loading="${idx!=null&&idx<12?'eager':'lazy'}" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()" src="${esc(f.poster)}" alt="">`:''}<div>${esc(f.title)}${f.badge?`<br><span class="badge">${esc(f.badge)}</span>`:''}${chip?`<br><span class="muted">${esc(chip)}</span>`:''}</div></div>`}
 function fail(e){app.innerHTML=`<p class="err">${esc(e.message||e)}</p>`}
 async function home(){
   app.innerHTML='<p class="muted">Đang tải trang chủ…</p>';
   try{
     const j=await api('/api/home');
-    app.innerHTML=j.rows.map(r=>`<h2>${esc(r.title)}</h2><div class="grid">${r.cards.map(c=>filmCard(c.film,c.chip)).join('')}</div>${r.more?`<div class="row"><button onclick="listMore(decodeURIComponent('${enc(r.more)}'))">Xem thêm</button></div>`:''}`).join('')||'<p>Chưa có phim.</p>';
+    app.innerHTML=j.rows.map(r=>`<h2>${esc(r.title)}</h2><div class="grid">${r.cards.map((c,i)=>filmCard(c.film,c.chip,i)).join('')}</div>${r.more?`<div class="row"><button onclick="listMore(decodeURIComponent('${enc(r.more)}'))">Xem thêm</button></div>`:''}`).join('')||'<p>Chưa có phim.</p>';
   }catch(e){fail(e)}
 }
 async function listMore(url){
@@ -68,7 +69,7 @@ async function listMore(url){
   try{
     const j=await api('/api/list?url='+encodeURIComponent(url));
     let films=j.films||[];for(const sec of j.sections||[])films=films.concat(sec.films);
-    app.innerHTML='<h2>Danh sách phim</h2>'+(films.length?`<div class="grid">${films.map(f=>filmCard(f)).join('')}</div>`:'<p>Danh sách này đang trống.</p>')+
+    app.innerHTML='<h2>Danh sách phim</h2>'+(films.length?`<div class="grid">${films.map((f,i)=>filmCard(f,null,i)).join('')}</div>`:'<p>Danh sách này đang trống.</p>')+
       (j.nextUrl?`<div class="row"><button onclick="listMore(decodeURIComponent('${enc(j.nextUrl)}'))">Trang sau</button></div>`:'');
   }catch(e){fail(e)}
 }
@@ -80,13 +81,15 @@ async function search(){
     const j=await api('/api/search?q='+encodeURIComponent(q)+(site?'&site='+encodeURIComponent(site):''));
     let h='';
     if(j.skippedHosts&&j.skippedHosts.length)h+=`<p class="muted">Nguồn đang nghỉ, đã bỏ qua: ${esc(j.skippedHosts.join(', '))}</p>`;
-    if(j.sections&&j.sections.length)h+=j.sections.map(s=>`<h2>${esc(s.title)}</h2><div class="grid">${s.films.map(f=>filmCard(f)).join('')}</div>`).join('');
-    if(j.films&&j.films.length)h+=`<div class="grid">${j.films.map(f=>filmCard(f)).join('')}</div>`;
+    if(j.sections&&j.sections.length)h+=j.sections.map(s=>{const host=s.title.split(' — ')[0];const src=sitesData.find(x=>x.host===host);return `<h2>${esc(s.title)}</h2><div class="grid">${s.films.map((f,i)=>filmCard(f,null,i)).join('')}</div>${src&&!site?`<div class="row"><button onclick="searchSite(decodeURIComponent('${enc(src.url)}'))">Xem riêng nguồn ${esc(host)}</button></div>`:''}`}).join('');
+    if(!site&&sitesData.length){const present=new Set((j.sections||[]).map(s=>s.title.split(' — ')[0]));const absent=sitesData.filter(x=>!x.resting&&!present.has(x.host)).map(x=>x.host);if(absent.length)h+=`<p class="muted">Không có kết quả khớp ở: ${esc(absent.join(', '))}</p>`}
+    if(j.films&&j.films.length)h+=`<div class="grid">${j.films.map((f,i)=>filmCard(f,null,i)).join('')}</div>`;
     if(!((j.sections&&j.sections.length)||(j.films&&j.films.length)))h+='<p>Không thấy phim nào khớp từ khóa.</p>';
     app.innerHTML=h;
   }catch(e){fail(e)}
 }
 
+function searchSite(url){document.getElementById('site').value=url;syncFilters();search()}
 function fillSelect(id,items,label){
   const sel=document.getElementById(id);const cur=sel.value;
   sel.innerHTML=`<option value="">${label}: tất cả</option>`;
@@ -127,7 +130,7 @@ async function browse(page,append){
         if(document.getElementById(id).value)h+=`<p><button onclick="document.getElementById('${id}').value='';browse(1,false)">Bỏ lọc ${name}</button></p>`;
       }
     }else{
-      h+=`<div class="grid">${films.map(f=>filmCard(f)).join('')}</div>`;
+      h+=`<div class="grid">${films.map((f,i)=>filmCard(f,null,i)).join('')}</div>`;
       h+=`<p class="muted">Trang ${j.page} · đã hiện ${films.length} phim</p>`;
       if(j.hasNext)h+=`<div class="row"><button id="moreBtn" onclick="browse(${j.nextPage},true)">Xem thêm</button></div>`;
     }
@@ -139,7 +142,7 @@ function backToBrowse(){
   document.getElementById('site').value=browseState.site;syncFilters();
   document.getElementById('f-kind').value=browseState.kind;document.getElementById('f-genre').value=browseState.genre;
   document.getElementById('f-country').value=browseState.country;document.getElementById('f-year').value=browseState.year;
-  app.innerHTML=`<h2>${esc(browseState.summary)}</h2><div class="grid">${browseState.films.map(f=>filmCard(f)).join('')}</div>`+
+  app.innerHTML=`<h2>${esc(browseState.summary)}</h2><div class="grid">${browseState.films.map((f,i)=>filmCard(f,null,i)).join('')}</div>`+
     (browseState.hasNext?`<div class="row"><button onclick="browse(${browseState.page+1},true)">Xem thêm</button></div>`:'');
 }
 async function film(url){
@@ -157,14 +160,15 @@ async function film(url){
 }
 function posKey(ep){return 'mtv-pos:'+ep}
 async function play(ep,title){
-  curEp={url:ep,title};triedServers=[];
+  curEp={url:ep,title};triedServers=[];clearTimeout(embedTimer);
   const stage=document.getElementById('stage');
   stage.innerHTML='<p class="muted">Đang lấy link phát…</p>';
   try{await resolve('')}catch(e){stage.innerHTML=`<p class="err">${esc(e.message||e)}</p>`}
 }
 async function resolve(server){
   const stage=document.getElementById('stage');
-  const j=await api('/api/resolve?ep='+encodeURIComponent(curEp.url)+(server?'&server='+encodeURIComponent(server):''));
+  clearTimeout(embedTimer);
+  const j=await api('/api/resolve?ep='+encodeURIComponent(curEp.url)+(curFilm?'&film='+encodeURIComponent(curFilm.url):'')+(server?'&server='+encodeURIComponent(server):''));
   curServers=j.servers||[];curServer=j.server||server||'';
   if(curServer&&triedServers.indexOf(curServer)<0)triedServers.push(curServer);
   // CDN chặn IP máy chủ (KKPhim): manifest qua máy chủ lỗi thì tự chuyển
@@ -200,7 +204,22 @@ async function resolve(server){
            <p class="muted">Nguồn này chỉ có trình phát trên trang của nó.</p>`;
   }
   const srv=curServers.length?`<div class="row"><span class="muted">Máy chủ phát:</span>${curServers.map(s=>{const on=s.type===curServer;const tried=!on&&triedServers.indexOf(s.type)>=0;return `<button ${on?'disabled aria-pressed="true" style="border-color:#fb923c;color:#fb923c"':''} onclick="resolve(decodeURIComponent('${enc(s.type)}'))">${esc(s.label)}${on?' (đang dùng)':tried?' (đã thử)':''}</button>`}).join('')}</div>`:'';
-  stage.innerHTML=`<h2>${esc(curFilm?curFilm.title:'')} — ${esc(curEp.title)}</h2>${inner}${srv}`;
+  let nav='';
+  if(curFilm&&curFilm.groups){for(const g of curFilm.groups){const i=g.episodes.findIndex(e=>e.url===curEp.url);if(i>=0){const pv=g.episodes[i-1],nx=g.episodes[i+1];nav='<div class="row">'+(pv?`<button onclick="play(decodeURIComponent('${enc(pv.url)}'),decodeURIComponent('${enc(pv.title)}'))">← Tập trước (${esc(pv.title)})</button>`:'')+(nx?`<button onclick="play(decodeURIComponent('${enc(nx.url)}'),decodeURIComponent('${enc(nx.title)}'))">Tập tiếp theo (${esc(nx.title)}) →</button>`:'')+'</div>';break}}}
+  stage.innerHTML=`<h2>${esc(curFilm?curFilm.title:'')} — ${esc(curEp.title)}</h2>${inner}${nav}${srv}`;
+  if(j.mode==='embed'&&j.embedMode==='proxied'){
+    // Streamfree kẹt vòng xoay không báo lỗi: 15s không chuyển thì báo rõ
+    // và tự chuyển máy chủ dự phòng/kế tiếp chưa thử (một lần mỗi máy chủ).
+    const ep0=curEp.url,srv0=curServer;
+    embedTimer=setTimeout(()=>{
+      if(!curEp||curEp.url!==ep0||curServer!==srv0)return;
+      const next=curServers.find(x=>x.type&&(x.type.indexOf('kk-')===0||x.type.indexOf('nc-')===0||x.type==='embed')&&triedServers.indexOf(x.type)<0)
+        ||curServers.find(x=>x.type&&triedServers.indexOf(x.type)<0);
+      const st=document.getElementById('stage');
+      if(next){if(st)st.innerHTML='<p class="muted">Máy chủ phát này không ra hình sau 15 giây, đang chuyển sang '+esc(next.label)+'…</p>';resolve(next.type).catch(e=>{const s2=document.getElementById('stage');if(s2)s2.innerHTML='<p class="err">'+esc(e.message||e)+'</p>'})}
+      else if(st){st.insertAdjacentHTML('beforeend','<p class="err">Máy chủ phát này không ra hình sau 15 giây và không còn máy chủ dự phòng chưa thử. Hãy thử máy chủ khác phía trên hoặc mở trang tập gốc.</p>')}
+    },15000);
+  }
   saveHistory();
   stage.scrollIntoView({behavior:'smooth'});
 }
@@ -234,7 +253,7 @@ window.addEventListener('message',e=>{
   try{
     const j=await api('/api/sites');
     const sel=document.getElementById('site');
-    sitesData=j.sites;for(const s of j.sites){const o=document.createElement('option');o.value=s.url;o.textContent=s.name+(s.resting?' (đang nghỉ)':'');sel.appendChild(o)}sel.onchange=syncFilters;syncFilters();
+    sitesData=j.sites;for(const s of j.sites){const o=document.createElement('option');o.value=s.url;o.textContent=s.name+(s.resting?' (đang nghỉ)':'');o.disabled=!!s.resting;sel.appendChild(o)}sel.onchange=syncFilters;syncFilters();
   }catch(e){}
   if(location.protocol==='http:')document.querySelector('header').insertAdjacentHTML('beforeend','<a href="https://oracle-us-exit.tail69e5d0.ts.net:8443" style="color:#fb923c;font-size:13px">Mở bản HTTPS để giữ lịch sử</a>');
   if(location.hash.indexOf('#browse?')===0){
@@ -245,6 +264,7 @@ window.addEventListener('message',e=>{
     document.getElementById('f-country').value=q.get('country')||'';document.getElementById('f-year').value=q.get('year')||'';
     browse(1,false);
   }else home();
+  const fw=document.getElementById('filtersWrap');const syncFw=()=>{if(window.innerWidth>640)fw.open=true};syncFw();window.addEventListener('resize',syncFw);
 })();
 </script>
 </body>
