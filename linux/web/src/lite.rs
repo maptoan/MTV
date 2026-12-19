@@ -52,11 +52,11 @@ fn page(title: &str, body: &str) -> Html<String> {
 <title>{} - MTV</title><style>\
 *{{-webkit-box-sizing:border-box;box-sizing:border-box}}\
 body{{font-family:-apple-system,Helvetica,Arial,sans-serif;background:#0b0b0f;color:#f5f2ec;margin:0;padding:0 10px;padding-left:calc(10px + env(safe-area-inset-left));padding-right:calc(10px + env(safe-area-inset-right));padding-bottom:calc(16px + env(safe-area-inset-bottom));line-height:1.45}}a{{color:#fb923c;text-decoration:none}}a:focus,input:focus,select:focus,summary:focus{{outline:2px solid #fb923c;outline-offset:2px}}h1{{font-size:22px;margin:14px 0 8px}}h2{{font-size:18px;margin:20px 0 8px}}.top{{position:-webkit-sticky;position:sticky;top:0;background:#0b0b0f;border-bottom:1px solid #262633;padding:6px 0;z-index:5}}.top .logo{{display:inline-block;vertical-align:middle;width:30px;height:30px}}.top .logo svg{{width:30px;height:30px;display:block}}.top a{{display:inline-block;min-height:44px;line-height:44px;padding:0 8px;vertical-align:middle;font-size:15px}}.top .brand{{color:#f5f2ec;font-weight:700;font-size:18px;padding-left:4px}}.grid{{overflow:hidden;font-size:0;max-width:1320px;margin:0 auto}}.card{{display:inline-block;vertical-align:top;width:31.33%;margin:1%;background:#15151c;border:1px solid #262633;border-radius:12px;overflow:hidden;font-size:13px}}.card a{{display:block;color:#f5f2ec}}.poster{{position:relative;padding-top:150%;background:#1c1c26;overflow:hidden}}.ph{{position:absolute;top:40%;left:0;right:0;text-align:center;color:#a8a29e;padding:0 6px;font-size:13px;line-height:17px}}.bg{{position:absolute;top:0;left:0;width:100%;height:100%;background-repeat:no-repeat;background-size:cover;background-position:center top}}.detailPoster{{position:relative;width:150px;height:225px;max-width:60%;background:#1c1c26;border:1px solid #262633;border-radius:12px;overflow:hidden;margin:10px 0}}.badge{{position:absolute;left:6px;bottom:6px;background:rgba(0,0,0,.78);color:#fff;font-size:12px;font-weight:600;padding:2px 7px;border-radius:999px}}.card .t{{padding:7px 8px 2px;font-size:13px;line-height:17px;height:43px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-wrap:break-word}}.card .m{{padding:0 8px 8px;font-size:12px;line-height:16px;min-height:24px;color:#a8a29e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}@media(min-width:600px){{.card{{width:23%}}}}@media(min-width:900px){{.card{{width:18%}}}}@media(min-width:1200px){{.card{{width:14.66%}}}}select{{font-size:16px;min-height:44px;padding:8px;border-radius:10px;border:1px solid #78716c;background:#1c1c26;color:#f5f2ec;max-width:100%;margin:2px 0}}label{{display:inline-block;margin:2px 8px 2px 0;color:#a8a29e;font-size:14px}}input[type=text]{{width:68%;min-height:44px;padding:9px 11px;font-size:16px;border-radius:10px;border:1px solid #78716c;background:#1c1c26;color:#f5f2ec}}input[type=submit]{{min-height:44px;padding:9px 16px;font-size:16px;font-weight:600;border-radius:10px;border:0;background:#c2410c;color:#fff;-webkit-appearance:none}}summary{{min-height:44px;line-height:44px;cursor:pointer;color:#fb923c;font-weight:600;font-size:16px}}.ep{{display:inline-block;margin:4px;padding:10px 14px;min-height:44px;background:#1c1c26;border:1px solid #78716c;border-radius:10px;color:#f5f2ec}}.ep.on{{background:#c2410c;border-color:#c2410c;color:#fff;font-weight:700}}video,iframe{{width:100%;background:#000;border:0;border-radius:12px}}video{{max-height:70vh}}iframe{{height:60vh}}.note{{color:#a8a29e;font-size:13px}}.warn{{color:#fb923c;font-size:15px}}.box{{background:#15151c;border:1px solid #262633;border-radius:12px;padding:14px;margin:12px 0}}.foot{{border-top:1px solid #262633;margin-top:28px;padding:14px 0;color:#a8a29e;font-size:13px}}.foot a{{display:inline-block;min-height:44px;line-height:44px;padding-right:14px}}</style></head><body>\
-<div class=\"top\"><a href=\"/lite\" aria-label=\"MTV trang chủ bản nhẹ\"><span class=\"logo\">{}</span><span class=\"brand\">MTV</span></a><a href=\"/?full=1\">Bản đầy đủ</a><a href=\"/logout\">Đăng xuất</a></div>\
+<div class=\"top\"><a href=\"/lite\" aria-label=\"MTV trang chủ bản nhẹ\"><span class=\"logo\">{}</span><span class=\"brand\">MTV</span></a><a href=\"/?full=1\">Bản đầy đủ</a><a href=\"/lite/history\">Lịch sử</a><a href=\"/lite/imdb\">IMDb</a><a href=\"/logout\">Đăng xuất</a></div>\
 <form action=\"/lite/search\" method=\"get\" style=\"margin:12px 0\" role=\"search\">\
-<input type=\"text\" name=\"q\" placeholder=\"Tìm phim...\" aria-label=\"Tìm phim\"> <input type=\"submit\" value=\"Tìm\"></form>\
+<input type=\"text\" name=\"q\" placeholder=\"Tìm phim...\" aria-label=\"Tìm phim\"> <select name=\"site\" aria-label=\"Nguồn\"><option value=\"\">Mọi nguồn</option><option value=\"https://www.kkphim.com\">KKPhim</option><option value=\"https://vsmov.com\">VSMOV</option><option value=\"https://yanhh3d.ee\">YanHH3D</option><option value=\"https://dexter.pw\">Phim Âu Mỹ 4K</option></select> <input type=\"submit\" value=\"Tìm\"></form>\
 {}\
-<div class=\"foot\"><a href=\"/lite\">Trang chủ bản nhẹ</a><a href=\"/?full=1\">Bản đầy đủ cho máy mới</a></div></body></html>",
+<div class=\"foot\"><a href=\"/lite/about\">Miễn trừ trách nhiệm</a><a href=\"/lite\">Trang chủ bản nhẹ</a><a href=\"/?full=1\">Bản đầy đủ cho máy mới</a></div></body></html>",
         esc(title),
         theme::LOGO_SVG,
         body
@@ -103,7 +103,52 @@ fn err_status(code: StatusCode, msg: &str) -> Response {
     (code, page("Lỗi", &format!("<div class=\"box\" role=\"alert\"><p class=\"warn\">{}</p><p><a class=\"ep\" href=\"/lite\">Về trang chủ</a></p></div>", esc(msg)))).into_response()
 }
 
-pub async fn lite_home(State(app): State<App>) -> Response {
+fn lite_history(headers: &HeaderMap) -> Vec<(String,String,String)> {
+    let raw = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()).unwrap_or("");
+    for part in raw.split(';') {
+        let part = part.trim();
+        if let Some(v) = part.strip_prefix("mtv_lite_hist=") {
+            let dec = super::percent_decode(v);
+            return dec.split('\n').filter_map(|l| { let mut it=l.split('\t'); Some((it.next()?.to_string(), it.next()?.to_string(), it.next().unwrap_or("").to_string())) }).filter(|(f,e,_)| f.starts_with("http") && e.starts_with("http")).take(20).collect();
+        }
+    }
+    Vec::new()
+}
+fn lite_history_cookie(headers: &HeaderMap, film: &str, ep: &str, title: &str) -> String {
+    let mut items = vec![(film.to_string(), ep.to_string(), title.chars().take(80).collect::<String>())];
+    for x in lite_history(headers) { if x.0 != film { items.push(x); } }
+    items.truncate(20);
+    let raw = items.iter().map(|(f,e,t)| format!("{f}\t{e}\t{}", t.replace(['\t','\n']," "))).collect::<Vec<_>>().join("\n");
+    format!("mtv_lite_hist={}; Path=/lite; Max-Age=7776000; HttpOnly; Secure; SameSite=Lax", enc(&raw))
+}
+pub async fn lite_history_page(headers: HeaderMap) -> Response {
+    let items = lite_history(&headers);
+    let mut body = String::from("<h1>Lịch sử xem</h1><p class=\"note\">Lưu bằng cookie trên trình duyệt này (90 ngày). Máy dùng chung sẽ thấy lịch sử của nhau.</p>");
+    if items.is_empty() { body.push_str("<div class=\"box\"><p>Chưa xem phim nào.</p></div>"); }
+    for (film, ep, title) in &items {
+        body.push_str(&format!("<p><a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1\">▶ {}</a> <a href=\"/lite/film?url={}\">Trang phim</a></p>", enc(ep), enc(film), esc(if title.is_empty(){"Xem tiếp"}else{title}), enc(film)));
+    }
+    if !items.is_empty() { body.push_str("<p><a class=\"ep\" href=\"/lite/history/clear\">Xóa lịch sử</a></p>"); }
+    page("Lịch sử", &body).into_response()
+}
+pub async fn lite_history_clear() -> Response {
+    let mut r = page("Lịch sử", "<h1>Đã xóa lịch sử</h1><p><a class=\"ep\" href=\"/lite\">Về trang chủ</a></p>").into_response();
+    r.headers_mut().insert(header::SET_COOKIE, "mtv_lite_hist=; Path=/lite; Max-Age=0; HttpOnly; Secure; SameSite=Lax".parse().unwrap());
+    r
+}
+pub async fn lite_about() -> Response {
+    page("Miễn trừ trách nhiệm", "<h1>Miễn trừ trách nhiệm</h1><div class=\"box\"><p>MTV chỉ tổng hợp liên kết và thông tin phim từ các nguồn công khai trên Internet, không lưu trữ video trên máy chủ của mình. Nội dung thuộc trách nhiệm của nguồn phát.</p><p>Bản nhẹ dành cho máy cũ; một số nguồn/trình phát nhúng có thể kèm quảng cáo của trang gốc.</p></div>").into_response()
+}
+pub async fn lite_imdb(State(app): State<App>) -> Response {
+    let _p = match app.permit().await { Ok(p)=>p, Err(e)=>return err_page(&e.1) };
+    match cbtv::imdb_top::page(false).await {
+        Ok(pg) => { let mut body=String::from("<h1>Điểm IMDb cao</h1><p class=\"note\">Xếp trong các phim mới cập nhật của KKPhim.</p>");
+            for s in &pg.sections { body.push_str(&format!("<h2>{}</h2><div class=\"grid\">", esc(&s.title))); for f in &s.films { body.push_str(&film_card(f)); } body.push_str("</div>"); }
+            page("Điểm IMDb cao", &body).into_response() }
+        Err(e) => err_page(&cbtv::util::friendly(&e)),
+    }
+}
+pub async fn lite_home(State(app): State<App>, headers: HeaderMap) -> Response {
     let cached = {
         let c = app.home_cache.lock().unwrap();
         c.as_ref().filter(|(at, _)| at.elapsed() < Duration::from_secs(600)).map(|(_, v)| v.clone())
@@ -127,6 +172,11 @@ pub async fn lite_home(State(app): State<App>) -> Response {
         },
     };
     let mut body = String::new();
+    let hist = lite_history(&headers);
+    if !hist.is_empty() { body.push_str("<h2>Tiếp tục xem</h2>"); for (film, ep, title) in hist.iter().take(10) { body.push_str(&format!("<p><a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1\">▶ {}</a></p>", enc(ep), enc(film), esc(if title.is_empty(){"Xem tiếp"}else{title}))); } }
+    body.push_str("<p>");
+    for t in ["Hoạt hình Trung Quốc","Kiếm hiệp","Phim Hàn Quốc","Phim lẻ Âu Mỹ","Anime Nhật","Thuyết minh"] { body.push_str(&format!("<a class=\"ep\" href=\"/lite/search?q={}\">{}</a>", enc(t), esc(t))); }
+    body.push_str("</p>");
     if let Some(rows) = v.get("rows").and_then(|r| r.as_array()) {
         for r in rows {
             body.push_str(&format!("<h2>{}</h2><div class=\"grid\">", esc(r.get("title").and_then(|t| t.as_str()).unwrap_or(""))));
@@ -159,7 +209,7 @@ pub async fn lite_search(State(app): State<App>, Query(q): Query<Q>) -> Response
         Ok(p) => p,
         Err(e) => return err_page(&e.1),
     };
-    match cbtv::site::search_all(&query).await {
+    match (match q.site.as_deref().filter(|x| check_user_url(x).is_ok()) { Some(site) => cbtv::site::search(&query, Some(site)).await, None => cbtv::site::search_all(&query).await }) {
         Ok(mut page_data) => {
             super::filter_search(&mut page_data, &query);
             let mut body = format!("<h1>Kết quả: {}</h1>", esc(&query));
@@ -259,7 +309,7 @@ pub async fn lite_film(State(app): State<App>, Query(q): Query<Q>) -> Response {
 }
 
 fn server_links(ep: &str, film: Option<&str>, servers: &[Server], current: &str) -> String {
-    if servers.len() <= 1 {
+    if servers.is_empty() {
         return String::new();
     }
     let mut h = String::from("<p class=\"note\">Máy chủ phát: ");
@@ -296,20 +346,21 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
         Err(e) => return err_status(e.0, &e.1),
     };
     let mut body = String::from("<h1>Xem phim</h1>");
+    let mut hist_title = String::new();
     // Tập trước/tiếp theo trong cùng nhóm tập (link thường, không JS).
     if let Some(f) = &film {
         if let Ok(d) = cbtv::site::detail(f).await {
-            body.push_str(&format!("<p><a href=\"/lite/film?url={}\">← {}</a></p>", enc(f), esc(&d.title)));
+            body.push_str(&format!("<p><a href=\"/lite/film?url={}\">← {}</a></p>", enc(f), esc(&d.title))); hist_title = d.title.clone();
             for g in &d.groups {
                 if let Some(i) = g.episodes.iter().position(|e| e.url == ep) {
                     body.push_str("<p>");
                     if i > 0 {
                         let p = &g.episodes[i - 1];
-                        body.push_str(&format!("<a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1\">← Tập trước ({})</a>", enc(&p.url), enc(f), esc(&p.title)));
+                        body.push_str(&format!("<a class=\"ep\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1&amp;server={}\">← Tập trước ({})</a>", enc(&p.url), enc(f), enc(q.server.as_deref().unwrap_or("")), esc(&p.title)));
                     }
                     if i + 1 < g.episodes.len() {
                         let n = &g.episodes[i + 1];
-                        body.push_str(&format!("<a class=\"ep big\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1\">Tập tiếp theo ({}) →</a>", enc(&n.url), enc(f), esc(&n.title)));
+                        body.push_str(&format!("<a class=\"ep big\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1&amp;server={}\">Tập tiếp theo ({}) →</a>", enc(&n.url), enc(f), enc(q.server.as_deref().unwrap_or("")), esc(&n.title)));
                     }
                     body.push_str("</p>");
                     break;
@@ -319,7 +370,7 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
     }
     let want = q.server.clone().unwrap_or_default();
     if src.page_only() || want == EpisodeSource::PAGE_SERVER {
-        body.push_str(&server_links(&ep, film.as_deref(), &src.servers, EpisodeSource::PAGE_SERVER));
+        if !src.page_only() { body.push_str(&server_links(&ep, film.as_deref(), &src.servers, EpisodeSource::PAGE_SERVER)); }
         body.push_str(&format!(
             "<p class=\"warn\">Nguồn này chỉ có trình phát của trang gốc, có thể kèm quảng cáo.</p>\
 <div class=\"frame\"><iframe src=\"{}\" sandbox=\"allow-scripts allow-presentation\" allow=\"autoplay; fullscreen; encrypted-media\" referrerpolicy=\"no-referrer\" allowfullscreen></iframe></div>",
@@ -363,7 +414,22 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
         } else {
             format!("/api/manifest?token={}", app.issue(&video.url, &ep, "manifest"))
         };
-        let track = video.subtitle.as_ref().map(|u| format!("<track kind=\"subtitles\" srclang=\"vi\" label=\"Phụ đề\" src=\"/api/sub?token={}\" default>", app.issue(u, &ep, "sub"))).unwrap_or_default();
+        let sub_idx: i64 = q.sub.as_deref().and_then(|x| x.parse().ok()).unwrap_or(0);
+        let track = if sub_idx >= 0 {
+            video.subs.get(sub_idx as usize).map(|t| format!("<track kind=\"subtitles\" srclang=\"{}\" label=\"{}\" src=\"/api/sub?token={}\" default>", esc(&t.lang), esc(&t.label), app.issue(&t.url, &ep, "sub")))
+                .or_else(|| video.subtitle.as_ref().map(|u| format!("<track kind=\"subtitles\" srclang=\"vi\" label=\"Phụ đề\" src=\"/api/sub?token={}\" default>", app.issue(u, &ep, "sub"))))
+                .unwrap_or_default()
+        } else { String::new() };
+        if !video.subs.is_empty() {
+            body.push_str("<p class=\"note\">Phụ đề: ");
+            let off_cls = if sub_idx < 0 { " on" } else { "" };
+            body.push_str(&format!("<a class=\"ep{}\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1&amp;server={}&amp;sub=-1\">Tắt</a>", off_cls, enc(&ep), enc(film.as_deref().unwrap_or("")), enc(server.as_ref().map(|x| x.kind.as_str()).unwrap_or(""))));
+            for (i,t) in video.subs.iter().enumerate() {
+                let cls = if sub_idx == i as i64 { " on" } else { "" };
+                body.push_str(&format!("<a class=\"ep{}\" href=\"/lite/watch?ep={}&amp;film={}&amp;play=1&amp;server={}&amp;sub={}\">{}</a>", cls, enc(&ep), enc(film.as_deref().unwrap_or("")), enc(server.as_ref().map(|x| x.kind.as_str()).unwrap_or("")), i, esc(&t.label)));
+            }
+            body.push_str("</p>");
+        }
         if !can_hls {
             let has_embed = src.servers.len() > 1 && src.servers.iter().any(|s| s.kind.contains("embed"));
             body.push_str(if has_embed {
@@ -406,7 +472,13 @@ pub async fn lite_watch(State(app): State<App>, headers: HeaderMap, Query(q): Qu
             sandbox
         ));
     }
-    page("Xem phim", &body).into_response()
+    let mut resp = page("Xem phim", &body).into_response();
+    if let Some(f) = &film {
+        if let Ok(v) = lite_history_cookie(&headers, f, &ep, &hist_title).parse() {
+            resp.headers_mut().insert(header::SET_COOKIE, v);
+        }
+    }
+    resp
 }
 
 

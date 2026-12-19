@@ -93,11 +93,24 @@
     }
     if (m.mtv === 'cmd' && m.cmd === 'play') v.play();
     if (m.mtv === 'cmd' && m.cmd === 'pause') v.pause();
+    if (m.mtv === 'cmd' && m.cmd === 'toggle') { userControl = true; if (v.paused) v.play(); else v.pause(); }
+    if (m.mtv === 'cmd' && m.cmd === 'seek') v.currentTime = Math.max(0, v.currentTime + Number(m.val || 0));
+    if (m.mtv === 'cmd' && m.cmd === 'rate') v.playbackRate = Number(m.val || 1);
+    if (m.mtv === 'cmd' && m.cmd === 'mute') v.muted = !v.muted;
+    if (m.mtv === 'cmd' && m.cmd === 'fit') v.style.objectFit = m.val === 'cover' ? 'cover' : 'contain';
+    if (m.mtv === 'cmd' && m.cmd === 'quality' && window.__chimtoQuality) { try { window.__chimtoQuality(Number(m.val || 0)); } catch (e) {} }
+    if (m.mtv === 'cmd' && m.cmd === 'sub' && window.__chimtoSub) { try { window.__chimtoSub(Number(m.val)); } catch (e) {} }
+    if (m.mtv === 'cmd' && m.cmd === 'subDelay' && window.__chimtoSubDelay) { try { window.__chimtoSubDelay(Number(m.val || 0)); } catch (e) {} }
   });
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', hook);
   else hook();
   setInterval(hook, 1000);
   setInterval(autoplayTick, 250);
+  setInterval(function () {
+    if (window.__chimtoLevels) {
+      try { var lv = JSON.parse(window.__chimtoLevels()); post({ mtv: 'levels', levels: lv.levels, now: lv.now }); } catch (e) {}
+    }
+  }, 3000);
   var errSent = false;
   setInterval(function () {
     if (errSent || !window.__chimtoErr) return;

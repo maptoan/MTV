@@ -49,8 +49,8 @@ pub fn server_name(label: &str, kind: &str) -> String {
     let l = label.trim();
     match kind {
         "embed" if l.is_empty() || l.eq_ignore_ascii_case("embed") => "Trình phát nhúng".into(),
-        "m3u8" => "HLS (bỏ quảng cáo)".into(),
-        "page" => "Trang gốc".into(),
+        "m3u8" if l.is_empty() => "HLS".into(),
+        "page" => "Trình phát của trang".into(),
         _ if l.is_empty() => "Máy chủ phát".into(),
         _ => l.to_string(),
     }
@@ -84,7 +84,8 @@ mod tests {
 
     #[test]
     fn server_names_human() {
-        assert_eq!(server_name("HLS", "m3u8"), "HLS (bỏ quảng cáo)");
+        assert_eq!(server_name("HLS", "m3u8"), "HLS");
+        assert_eq!(server_name("HLS (bỏ quảng cáo)", "m3u8"), "HLS (bỏ quảng cáo)");
         assert_eq!(server_name("", "embed"), "Trình phát nhúng");
         assert_eq!(server_name("KKPhim Vietsub", "kk-vs"), "KKPhim Vietsub");
     }

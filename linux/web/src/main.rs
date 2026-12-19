@@ -385,11 +385,11 @@ async fn api_home(State(app): State<App>) -> ApiResult<Json<Value>> {
         .map(|r| {
             json!({
                 "id": r.id, "title": r.title, "more": r.more,
-                "cards": r.cards.iter().take(40).map(|c| json!({ "film": c.film, "chip": c.chip })).collect::<Vec<_>>()
+                "cards": r.cards.iter().take(40).map(|c| json!({ "film": c.film, "chip": c.chip, "links": c.links })).collect::<Vec<_>>()
             })
         })
         .collect();
-    let v = json!({ "rows": rows, "note": snap.note });
+    let v = json!({ "rows": rows, "note": snap.note, "version": env!("CARGO_PKG_VERSION") });
     *app.home_cache.lock().unwrap() = Some((Instant::now(), v.clone()));
     Ok(Json(v))
 }
@@ -518,6 +518,21 @@ async fn api_film(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<
     let _p = app.permit().await?;
     let d = cbtv::site::detail(&url).await?;
     Ok(Json(serde_json::to_value(d).unwrap_or(json!({}))))
+}
+
+async fn api_related(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Json<Value>> {
+    let url = check_user_url(q.url.as_deref().unwrap_or(""))?;
+    let title = q.q.clone().unwrap_or_default();
+    if title.trim().is_empty() || title.len() > 200 { return Ok(Json(json!({"rows":[]}))); }
+    let _p = app.permit().await?;
+    let rows = cbtv::related::load(&title, &url).await;
+    Ok(Json(json!({ "rows": rows })))
+}
+
+async fn api_imdb(State(app): State<App>) -> ApiResult<Json<Value>> {
+    let _p = app.permit().await?;
+    let page = cbtv::imdb_top::page(false).await?;
+    Ok(Json(serde_json::to_value(page).unwrap_or(json!({}))))
 }
 
 /// Nguồn phát một tập, kèm server dự phòng KKPhim/NguonC như bản app
@@ -667,6 +682,20 @@ const HLS_FULL: &str = include_str!("../../../app/src/main/assets/hls.min.js");
 const AGENT_WEB: &str = include_str!("../static/player-agent-web.js");
 const SPA: &str = include_str!("../static/index.html");
 
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes(); let mut out = Vec::new(); let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(n) = u8::from_str_radix(&s[i+1..i+3], 16) { out.push(n); i += 3; continue; }
+        }
+        out.push(b[i]); i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+fn urlencoding_decode(s: &str) -> String {
+    percent_decode(s)
+}
+
 fn js_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()).replace("</", "<\\/")
 }
@@ -682,7 +711,15 @@ async fn player_hls(State(app): State<App>, Query(q): Query<Q>) -> ApiResult<Htm
     let subs_json = if sub.is_empty() {
         "null".to_string()
     } else {
-        format!("[{{\"u\":{},\"l\":\"Phụ đề\",\"g\":\"vi\"}}]", js_str(&format!("/api/sub?token={sub}")))
+        let items: Vec<String> = sub.split(',').filter_map(|part| {
+            let mut it = part.split('|');
+            let tok = it.next()?;
+            if tok.is_empty() || !tok.chars().all(|c| c.is_ascii_alphanumeric()) { return None; }
+            let label = it.next().map(|x| urlencoding_decode(x)).unwrap_or_else(|| "Phụ đề".into());
+            let lang = it.next().unwrap_or("vi");
+            Some(format!("{{\"u\":{},\"l\":{},\"g\":{}}}", js_str(&format!("/api/sub?token={tok}")), js_str(&label), js_str(lang)))
+        }).collect();
+        if items.is_empty() { "null".to_string() } else { format!("[{}]", items.join(",")) }
     };
     let html = HLS_HTML
         .replace("{{AGENT}}", AGENT_WEB)
@@ -893,6 +930,10 @@ fn router(app: App) -> Router {
         .route("/lite/watch", get(lite::lite_watch))
         .route("/lite/browse", get(lite::lite_browse))
         .route("/lite/list", get(lite::lite_list))
+        .route("/lite/history", get(lite::lite_history_page))
+        .route("/lite/history/clear", get(lite::lite_history_clear))
+        .route("/lite/imdb", get(lite::lite_imdb))
+        .route("/lite/about", get(lite::lite_about))
         .route("/healthz", get(healthz))
         .route("/robots.txt", get(robots_txt))
         .route("/favicon.svg", get(favicon_svg))
@@ -907,6 +948,8 @@ fn router(app: App) -> Router {
         .route("/api/list", get(api_list))
         .route("/api/browse", get(api_browse))
         .route("/api/film", get(api_film))
+        .route("/api/related", get(api_related))
+        .route("/api/imdb", get(api_imdb))
         .route("/api/source", get(api_source))
         .route("/api/resolve", get(api_resolve))
         .route("/api/manifest", get(api_manifest))
